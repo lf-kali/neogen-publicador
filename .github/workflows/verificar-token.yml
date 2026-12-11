@@ -1,0 +1,28 @@
+name: Verificar token do Instagram
+
+# O token do login unificado não se renova por este repositório.
+# Este workflow só confere toda segunda se ele ainda funciona e, se
+# META_APP_ID e META_APP_SECRET estiverem cadastrados, quantos dias faltam.
+# Se falhar, o GitHub te manda e-mail: é a hora de gerar outro token no painel.
+
+on:
+  schedule:
+    - cron: "17 12 * * 1"   # segundas, 9h17 de Brasília
+  workflow_dispatch:
+
+jobs:
+  verificar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install requests
+      - run: python verificar_token.py
+        env:
+          IG_TOKEN: ${{ secrets.IG_TOKEN }}
+          META_APP_ID: ${{ vars.META_APP_ID }}
+          META_APP_SECRET: ${{ secrets.META_APP_SECRET }}
