@@ -1,14 +1,17 @@
 name: Verificar token do Instagram
 
-# O token do login unificado não se renova por este repositório.
-# Este workflow só confere toda segunda se ele ainda funciona e, se
-# META_APP_ID e META_APP_SECRET estiverem cadastrados, quantos dias faltam.
-# Se falhar, o GitHub te manda e-mail: é a hora de gerar outro token no painel.
+# Toda segunda: confere se o token do Instagram ainda funciona (e quantos dias faltam,
+# se META_APP_ID e META_APP_SECRET existirem), se a Página do Facebook abre (se FB_PAGE_ID
+# existir) e renova o token do Threads (se THREADS_TOKEN existir), salvando o novo
+# no secret com o PAT GH_PAT_SECRETS. Se falhar, o GitHub te manda e-mail.
 
 on:
   schedule:
     - cron: "17 12 * * 1"   # segundas, 9h17 de Brasília
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   verificar:
@@ -26,3 +29,20 @@ jobs:
           IG_TOKEN: ${{ secrets.IG_TOKEN }}
           META_APP_ID: ${{ vars.META_APP_ID }}
           META_APP_SECRET: ${{ secrets.META_APP_SECRET }}
+          FB_PAGE_ID: ${{ vars.FB_PAGE_ID }}
+          FB_PAGE_TOKEN: ${{ secrets.FB_PAGE_TOKEN }}
+          THREADS_TOKEN: ${{ secrets.THREADS_TOKEN }}
+          NOVO_THREADS_TOKEN_ARQUIVO: ${{ runner.temp }}/threads_token
+      - name: Salvar o token novo do Threads
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT_SECRETS }}
+          ARQUIVO: ${{ runner.temp }}/threads_token
+        run: |
+          if [ ! -s "$ARQUIVO" ]; then exit 0; fi
+          if [ -z "$GH_TOKEN" ]; then
+            echo "Falta o secret GH_PAT_SECRETS: o token novo do Threads não foi salvo."; rm -f "$ARQUIVO"; exit 1
+          fi
+          gh secret set THREADS_TOKEN --repo "$GITHUB_REPOSITORY" < "$ARQUIVO"
+          rm -f "$ARQUIVO"
+          echo "Secret THREADS_TOKEN atualizado."

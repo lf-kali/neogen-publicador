@@ -1,0 +1,36 @@
+name: Validar post
+
+# Confere uma pasta do Drive (por exemplo, em "1 - A revisar") antes de aprovar:
+#   gh workflow run "Validar post" -f pasta_id=ID_DA_PASTA
+# Falha se o post tem erro. Não publica nem marca nada.
+
+on:
+  workflow_dispatch:
+    inputs:
+      pasta_id:
+        description: "ID da pasta do post no Drive"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  validar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: command -v ffprobe || (sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ffmpeg)
+      - run: python publicar.py --validar "$PASTA_ID"
+        env:
+          PASTA_ID: ${{ inputs.pasta_id }}
+          GDRIVE_SA_JSON: ${{ secrets.GDRIVE_SA_JSON }}
+          REDES_ATIVAS: ${{ vars.REDES_ATIVAS }}
+          HASHTAGS_MAX: ${{ vars.HASHTAGS_MAX }}
+          VIDEO_MAX_MB: ${{ vars.VIDEO_MAX_MB }}
+          AVISO_IA_TEXTO: ${{ vars.AVISO_IA_TEXTO }}

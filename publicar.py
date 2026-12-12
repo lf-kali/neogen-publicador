@@ -1,45 +1,46 @@
 """
-Publicador NeoGen — Drive "2 - Aprovados" -> Instagram.
+Publicador NeoGen: Drive "2 - Aprovados" -> Instagram (e, se ligado, Facebook e Threads).
 
-Roda no GitHub Actions (cron). Para cada subpasta de post aprovada que tenha
-um post.json e ainda não foi publicada:
-  1. baixa as imagens do Drive e converte para JPEG
-  2. sobe no Supabase Storage (URL pública temporária)
-  3. cria os containers no Instagram e publica
-  4. marca a pasta como publicada no Drive (appProperties + prefixo no nome)
-  5. apaga as imagens temporárias do Supabase
+Roda no GitHub Actions (cron). Para cada subpasta aprovada com post.json:
+  1. decide quando sai: publicar_em do post.json, vaga da fila (GRADE_HORARIOS) ou próximo ciclo
+  2. baixa as mídias do Drive e valida (proporção, duração, legenda, hashtags...)
+  3. sobe no Supabase Storage (URL pública temporária); imagens viram JPEG
+  4. publica em cada rede pedida, com trava por rede contra post duplicado
+  5. marca a pasta (appProperties + "✅ " no nome) e move para Publicados
+  6. apaga os arquivos temporários e escreve o resumo da rodada
 
 Uso:
-  python publicar.py            # publica de verdade
-  python publicar.py --dry-run  # só mostra o que faria
+  python publicar.py                 # publica de verdade
+  python publicar.py --dry-run       # mostra o que faria, sem publicar nem marcar
+  python publicar.py --agenda        # lista o que está aprovado e quando sai
+  python publicar.py --validar ALVO  # valida uma pasta local ou o ID de uma pasta do Drive
 """
 
 from __future__ import annotations
 
 import argparse
-import io
+import hashlib
 import json
 import os
 import sys
-import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
 import requests
 from google.oauth2 import service_account
 from googleapiclient.discovery import build
-from PIL import Image
 
-# ---------------------------------------------------------------- config ---
+import fila
+import midia
+import relatorio
+from midia import (CARROSSEL_MAX, IMAGEM_EXT, LEGENDA_MAX, REDES_CONHECIDAS, TIPOS,  # noqa: F401
+                   Midia, e_video, para_jpeg)
+from redes import GRAPH, GRAPH_VERSION, Facebook, Instagram, InstagramErro, RedeErro, Threads  # noqa: F401
 
-# Instagram API com login unificado: host graph.facebook.com (não graph.instagram.com)
-GRAPH_VERSION = os.environ.get("GRAPH_VERSION", "v27.0").strip() or "v27.0"
-GRAPH = f"https://graph.facebook.com/{GRAPH_VERSION}"
 FOLDER_MIME = "application/vnd.google-apps.folder"
-IMAGEM_EXT = (".png", ".jpg", ".jpeg")
-LEGENDA_MAX = 2200          # limite de caracteres da legenda no Instagram
-CARROSSEL_MAX = 10          # limite de itens por carrossel na API
-PREFIXO_PUBLICADO = "✅ "   # vai no nome da pasta depois de publicar
+PREFIXO_PUBLICADO = "✅ "   # vai no nome da pasta depois de publicar em todas as redes
+PREFIXO = {"instagram": "ig", "facebook": "fb", "threads": "th"}
+CHAVE_ID = {"instagram": "ig_media_id", "facebook": "fb_post_id", "threads": "th_media_id"}
 
 
 def env(nome: str) -> str:
@@ -49,32 +50,74 @@ def env(nome: str) -> str:
     return valor
 
 
+def opcional(nome: str, padrao: str | None = None) -> str | None:
+    return os.environ.get(nome, "").strip() or padrao
+
+
+def ler_redes_ativas(texto: str | None) -> list[str]:
+    pedidas = [r.strip().lower() for r in (texto or "instagram").split(",") if r.strip()]
+    desconhecidas = [r for r in pedidas if r not in REDES_CONHECIDAS]
+    if desconhecidas:
+        sys.exit(f"REDES_ATIVAS com rede desconhecida: {', '.join(desconhecidas)}")
+    return [r for r in REDES_CONHECIDAS if r in pedidas]
+
+
 @dataclass
 class Config:
-    ig_token: str
-    ig_user_id: str | None
     aprovados_ids: list[str]
     publicados_id: str | None
     sa_info: dict
-    supabase_url: str
-    supabase_key: str
+    ig_token: str | None = None
+    ig_user_id: str | None = None
+    supabase_url: str | None = None
+    supabase_key: str | None = None
     bucket: str = "instagram-tmp"
+    redes_ativas: list[str] = field(default_factory=lambda: ["instagram"])
+    grade: fila.Grade | None = None
+    fb_page_id: str | None = None
+    fb_page_token: str | None = None
+    threads_token: str | None = None
+    threads_user_id: str | None = None
+    max_tentativas: int = 3
 
     @classmethod
-    def do_ambiente(cls) -> "Config":
-        return cls(
-            ig_token=env("IG_TOKEN"),
-            ig_user_id=os.environ.get("IG_USER_ID", "").strip() or None,
+    def do_ambiente(cls, publicar: bool = True) -> "Config":
+        redes = ler_redes_ativas(opcional("REDES_ATIVAS"))
+        try:
+            grade = fila.ler_grade(opcional("GRADE_HORARIOS"))
+        except ValueError as e:
+            sys.exit(str(e))
+        cfg = cls(
             aprovados_ids=[i.strip() for i in env("DRIVE_APROVADOS_IDS").split(",") if i.strip()],
-            publicados_id=os.environ.get("DRIVE_PUBLICADOS_ID") or None,
+            publicados_id=opcional("DRIVE_PUBLICADOS_ID"),
             sa_info=json.loads(env("GDRIVE_SA_JSON")),
-            supabase_url=env("SUPABASE_URL").rstrip("/"),
-            supabase_key=env("SUPABASE_SERVICE_KEY"),
-            bucket=os.environ.get("SUPABASE_BUCKET", "instagram-tmp"),
+            ig_user_id=opcional("IG_USER_ID"),
+            bucket=opcional("SUPABASE_BUCKET", "instagram-tmp"),
+            redes_ativas=redes,
+            grade=grade,
+            fb_page_id=opcional("FB_PAGE_ID"),
+            fb_page_token=opcional("FB_PAGE_TOKEN"),
+            threads_token=opcional("THREADS_TOKEN"),
+            threads_user_id=opcional("THREADS_USER_ID"),
+            max_tentativas=int(opcional("MAX_TENTATIVAS", "3")),
         )
+        if publicar:
+            cfg.supabase_url = env("SUPABASE_URL").rstrip("/")
+            cfg.supabase_key = env("SUPABASE_SERVICE_KEY")
+            if "instagram" in redes or ("facebook" in redes and not cfg.fb_page_token):
+                cfg.ig_token = env("IG_TOKEN")
+            if "facebook" in redes and not cfg.fb_page_id:
+                sys.exit("REDES_ATIVAS tem facebook, mas falta FB_PAGE_ID")
+            if "threads" in redes and not cfg.threads_token:
+                sys.exit("REDES_ATIVAS tem threads, mas falta THREADS_TOKEN")
+        return cfg
 
 
 # ----------------------------------------------------------------- drive ---
+
+CAMPOS_ARQUIVO = ("id, name, mimeType, appProperties, parents, size, "
+                  "imageMediaMetadata(width,height), videoMediaMetadata(width,height,durationMillis)")
+
 
 class Drive:
     def __init__(self, sa_info: dict):
@@ -91,7 +134,7 @@ class Drive:
         while True:
             resp = self.svc.files().list(
                 q=q,
-                fields="nextPageToken, files(id, name, mimeType, appProperties, parents)",
+                fields=f"nextPageToken, files({CAMPOS_ARQUIVO})",
                 pageToken=pagina,
                 supportsAllDrives=True,
                 includeItemsFromAllDrives=True,
@@ -100,6 +143,10 @@ class Drive:
             pagina = resp.get("nextPageToken")
             if not pagina:
                 return itens
+
+    def pasta(self, pasta_id: str) -> dict:
+        return self.svc.files().get(fileId=pasta_id, fields=CAMPOS_ARQUIVO,
+                                    supportsAllDrives=True).execute()
 
     def baixar(self, arquivo_id: str) -> bytes:
         return self.svc.files().get_media(fileId=arquivo_id, supportsAllDrives=True).execute()
@@ -120,6 +167,14 @@ class Drive:
         ).execute()
 
 
+def marcar(drive, pasta: dict, props: dict, novo_nome: str | None = None) -> None:
+    """Marca no Drive e mantém a cópia local da pasta em dia."""
+    drive.marcar(pasta, props, novo_nome)
+    pasta.setdefault("appProperties", {}).update({k: v for k, v in props.items() if v is not None})
+    if novo_nome:
+        pasta["name"] = novo_nome
+
+
 # -------------------------------------------------------------- supabase ---
 
 class Storage:
@@ -127,12 +182,12 @@ class Storage:
         self.url, self.bucket = url, bucket
         self.headers = {"Authorization": f"Bearer {key}", "apikey": key}
 
-    def subir(self, caminho: str, dados: bytes) -> str:
+    def subir(self, caminho: str, dados: bytes, tipo: str = "image/jpeg") -> str:
         r = requests.post(
             f"{self.url}/storage/v1/object/{self.bucket}/{caminho}",
-            headers={**self.headers, "Content-Type": "image/jpeg", "x-upsert": "true"},
+            headers={**self.headers, "Content-Type": tipo, "x-upsert": "true"},
             data=dados,
-            timeout=60,
+            timeout=300,
         )
         r.raise_for_status()
         return f"{self.url}/storage/v1/object/public/{self.bucket}/{caminho}"
@@ -148,234 +203,495 @@ class Storage:
         )
 
 
-# ------------------------------------------------------------- instagram ---
-
-class InstagramErro(RuntimeError):
-    pass
-
-
-class Instagram:
-    def __init__(self, token: str, user_id: str | None = None):
-        self.token = token
-        self.user_id = user_id or self._descobrir_conta()
-
-    def _descobrir_conta(self) -> str:
-        # No login unificado o /me não devolve a conta do Instagram; ela vem de
-        # /me/assigned_instagram_accounts (contas que o cliente compartilhou com o app).
-        contas = self._get("me/assigned_instagram_accounts", {"fields": "id,username"}).get("data", [])
-        if not contas:
-            raise InstagramErro("o token não tem nenhuma conta do Instagram atribuída")
-        if len(contas) > 1:
-            nomes = ", ".join(f"{c.get('username')}={c['id']}" for c in contas)
-            raise InstagramErro(f"o token tem mais de uma conta ({nomes}); defina IG_USER_ID")
-        return contas[0]["id"]
-
-    def _get(self, caminho: str, params: dict) -> dict:
-        r = requests.get(f"{GRAPH}/{caminho}", params={**params, "access_token": self.token}, timeout=30)
-        return self._checar(r)
-
-    def _post(self, caminho: str, dados: dict) -> dict:
-        r = requests.post(f"{GRAPH}/{caminho}", data={**dados, "access_token": self.token}, timeout=60)
-        return self._checar(r)
-
-    @staticmethod
-    def _checar(r: requests.Response) -> dict:
-        corpo = r.json() if r.content else {}
-        if r.status_code >= 400 or "error" in corpo:
-            raise InstagramErro(json.dumps(corpo.get("error", corpo), ensure_ascii=False))
-        return corpo
-
-    def container(self, **campos) -> str:
-        # booleans viram "true"/"false", que é o que a Graph API espera
-        dados = {k: (str(v).lower() if isinstance(v, bool) else v) for k, v in campos.items() if v is not None}
-        return self._post(f"{self.user_id}/media", dados)["id"]
-
-    def esperar(self, container_id: str, tentativas: int = 30, intervalo: int = 10) -> None:
-        for _ in range(tentativas):
-            status = self._get(container_id, {"fields": "status_code"}).get("status_code")
-            if status == "FINISHED":
-                return
-            if status in ("ERROR", "EXPIRED"):
-                raise InstagramErro(f"container {container_id} ficou {status}")
-            time.sleep(intervalo)
-        raise InstagramErro(f"container {container_id} não ficou pronto a tempo")
-
-    def publicar(self, creation_id: str) -> tuple[str, str]:
-        media_id = self._post(f"{self.user_id}/media_publish", {"creation_id": creation_id})["id"]
-        link = self._get(media_id, {"fields": "permalink"}).get("permalink", "")
-        return media_id, link
-
-
 # ------------------------------------------------------------------ post ---
 
 @dataclass
 class Post:
     pasta: dict
-    legenda: str
-    imagens: list[str]
+    legenda: str = ""
+    midias: list[str] = field(default_factory=list)
     alt_text: list[str] = field(default_factory=list)
     ia: bool = False
     publicar_em: datetime | None = None
+    tipo: str = "imagem"
+    redes_pedidas: list[str] | None = None
+    capa: str | None = None
+    legenda_threads: str | None = None
+    legenda_facebook: str | None = None
+    origem: str | None = None
+    erro_leitura: str | None = None
+
+    @property
+    def imagens(self) -> list[str]:  # nome antigo
+        return self.midias
 
     @classmethod
-    def de_json(cls, pasta: dict, dados: dict) -> "Post":
-        quando = dados.get("publicar_em")
-        return cls(
-            pasta=pasta,
-            legenda=dados["legenda"],
-            imagens=list(dados["imagens"]),
-            alt_text=list(dados.get("alt_text") or []),
-            ia=bool(dados.get("ia", False)),
-            publicar_em=datetime.fromisoformat(quando) if quando else None,
-        )
+    def de_json(cls, pasta: dict, dados) -> "Post":
+        try:
+            if not isinstance(dados, dict):
+                raise ValueError("post.json não é um objeto JSON")
+            lista = dados.get("midias") or dados.get("imagens")
+            if not isinstance(lista, list) or not all(isinstance(n, str) for n in lista):
+                raise ValueError("post.json precisa de imagens (ou midias) como lista de nomes")
+            if "legenda" not in dados:
+                raise ValueError("post.json sem legenda")
+            ia = dados.get("ia", False)
+            if not isinstance(ia, bool):
+                raise ValueError("ia precisa ser true ou false")
+            tipo = dados.get("tipo")
+            if tipo is None:
+                tipo = "reels" if len(lista) == 1 and e_video(lista[0]) else \
+                    ("carrossel" if len(lista) > 1 else "imagem")
+            elif tipo not in TIPOS:
+                raise ValueError(f"tipo {tipo!r} desconhecido (use imagem, carrossel ou reels)")
+            redes = dados.get("redes")
+            if redes is not None:
+                if isinstance(redes, str):
+                    redes = [redes]
+                if not isinstance(redes, list):
+                    raise ValueError("redes precisa ser uma lista, ex. [\"instagram\", \"facebook\"]")
+                redes = [str(r).strip().lower() for r in redes]
+            return cls(
+                pasta=pasta,
+                legenda=dados["legenda"],
+                midias=list(lista),
+                alt_text=list(dados.get("alt_text") or []),
+                ia=ia,
+                publicar_em=fila.ler_data(dados.get("publicar_em")),
+                tipo=tipo,
+                redes_pedidas=redes,
+                capa=dados.get("capa") or None,
+                legenda_threads=dados.get("legenda_threads") or None,
+                legenda_facebook=dados.get("legenda_facebook") or None,
+                origem=dados.get("origem"),
+            )
+        except (ValueError, TypeError, KeyError) as e:
+            return cls(pasta=pasta, erro_leitura=str(e))
 
-    def validar(self) -> None:
-        if not self.imagens:
-            raise ValueError("post.json sem imagens")
-        if len(self.imagens) > CARROSSEL_MAX:
-            raise ValueError(f"carrossel com {len(self.imagens)} imagens (máx. {CARROSSEL_MAX})")
-        if len(self.legenda) > LEGENDA_MAX:
-            raise ValueError(f"legenda com {len(self.legenda)} caracteres (máx. {LEGENDA_MAX})")
-        if self.legenda.count("#") > 30:
-            raise ValueError("mais de 30 hashtags")
-
-    def esta_na_hora(self, agora: datetime) -> bool:
-        return self.publicar_em is None or agora >= self.publicar_em
+    def esta_na_hora(self, agora: datetime, quando: datetime | None = None) -> bool:
+        alvo = quando if quando is not None else self.publicar_em
+        return alvo is None or agora >= alvo
 
 
-def para_jpeg(dados: bytes) -> tuple[bytes, float]:
-    """Converte PNG/JPEG em JPEG RGB (a API só aceita JPEG). Devolve bytes e proporção."""
-    img = Image.open(io.BytesIO(dados))
-    if img.mode in ("RGBA", "LA", "P"):
-        img = img.convert("RGBA")
-        fundo = Image.new("RGB", img.size, (255, 255, 255))
-        fundo.paste(img, mask=img.split()[-1])
-        img = fundo
+def texto_para_rede(post: Post, rede: str) -> str:
+    """Legenda de cada rede. Facebook (fotos) e Threads não têm campo de rótulo de IA
+    na API, então ganham uma linha de aviso quando ia=true (AVISO_IA_TEXTO)."""
+    if rede == "threads":
+        texto = post.legenda_threads or post.legenda
+    elif rede == "facebook":
+        texto = post.legenda_facebook or post.legenda
     else:
-        img = img.convert("RGB")
-    if img.width > 1440:
-        img = img.resize((1440, round(img.height * 1440 / img.width)), Image.LANCZOS)
-    proporcao = img.width / img.height
-    if not 0.8 - 0.01 <= proporcao <= 1.91 + 0.01:
-        raise ValueError(f"proporção {img.width}x{img.height} fora do intervalo 4:5 a 1.91:1")
-    saida = io.BytesIO()
-    img.save(saida, "JPEG", quality=92)
-    return saida.getvalue(), proporcao
+        return post.legenda
+    aviso = midia.aviso_ia()
+    precisa_aviso = post.ia and aviso and not (rede == "facebook" and post.tipo == "reels")
+    return f"{texto}\n\n{aviso}" if precisa_aviso else texto
 
 
 def deve_pular(pasta: dict) -> bool:
-    # "publicando" = um run anterior caiu no meio; pular evita post duplicado.
-    # Confira no Instagram e apague a appProperty (ou renomeie) para liberar.
-    status = (pasta.get("appProperties") or {}).get("ig_status")
-    return status in ("publicado", "publicando") or pasta["name"].startswith(PREFIXO_PUBLICADO)
+    props = pasta.get("appProperties") or {}
+    if pasta["name"].startswith(PREFIXO_PUBLICADO) or props.get("pub_status") == "publicado":
+        return True
+    # pasta da versão antiga (só Instagram) já publicada: não reaproveitar em outras redes
+    return props.get("ig_status") == "publicado" and "pub_redes" not in props
 
 
-def carregar_post(drive: Drive, pasta: dict) -> tuple[Post | None, dict[str, str]]:
-    arquivos = {a["name"]: a["id"] for a in drive.listar(pasta["id"])}
-    if "post.json" not in arquivos:
-        return None, arquivos
-    dados = json.loads(drive.baixar(arquivos["post.json"]).decode("utf-8"))
-    return Post.de_json(pasta, dados), arquivos
+def status(pasta: dict, rede: str) -> str | None:
+    return (pasta.get("appProperties") or {}).get(f"{PREFIXO[rede]}_status")
 
 
-def publicar_post(post: Post, arquivos: dict[str, str], drive: Drive, storage: Storage,
-                  ig: Instagram) -> tuple[str, str]:
-    slug = post.pasta["name"]
-    enviados: list[str] = []
+def tentativas(pasta: dict, rede: str) -> int:
     try:
-        urls, prop_primeira = [], None
-        for i, nome in enumerate(post.imagens):
-            if nome not in arquivos:
-                raise ValueError(f"imagem {nome} listada no post.json não está na pasta")
-            jpeg, prop = para_jpeg(drive.baixar(arquivos[nome]))
-            if prop_primeira is None:
-                prop_primeira = prop
-            elif abs(prop - prop_primeira) > 0.02:
-                print(f"  aviso: {nome} tem proporção diferente da 1a; o Instagram vai cortar")
-            caminho = f"{slug}/{i + 1:02d}.jpg"
-            urls.append(storage.subir(caminho, jpeg))
-            enviados.append(caminho)
-
-        alt = lambda i: post.alt_text[i] if i < len(post.alt_text) else None  # noqa: E731
-
-        if len(urls) == 1:
-            criacao = ig.container(image_url=urls[0], caption=post.legenda, alt_text=alt(0),
-                                   is_ai_generated=post.ia or None)
-        else:
-            filhos = [ig.container(image_url=u, is_carousel_item=True, alt_text=alt(i))
-                      for i, u in enumerate(urls)]
-            for f in filhos:
-                ig.esperar(f)
-            criacao = ig.container(media_type="CAROUSEL", children=",".join(filhos),
-                                   caption=post.legenda, is_ai_generated=post.ia or None)
-
-        ig.esperar(criacao)
-        return ig.publicar(criacao)
-    finally:
-        storage.apagar(enviados)
+        return int((pasta.get("appProperties") or {}).get(f"{PREFIXO[rede]}_tentativas") or 0)
+    except ValueError:
+        return 0
 
 
-# ------------------------------------------------------------------ main ---
+def rede_pendente(pasta: dict, rede: str, max_tentativas: int) -> bool:
+    s = status(pasta, rede)
+    # "publicando" = um run anterior caiu no meio; pular evita post duplicado.
+    # Confira na rede e apague a appProperty (ou renomeie a pasta) para liberar.
+    if s in ("publicado", "publicando"):
+        return False
+    return not (s == "erro" and tentativas(pasta, rede) >= max_tentativas)
 
-def main() -> int:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--dry-run", action="store_true")
-    args = parser.parse_args()
 
-    cfg = Config.do_ambiente()
-    drive = Drive(cfg.sa_info)
-    agora = datetime.now(timezone.utc)
-    falhas = 0
+@dataclass
+class Item:
+    post: Post
+    arquivos: dict[str, dict]
+    hash_json: str
+    redes: list[str] = field(default_factory=list)
+    quando: datetime | None = None
+    origem_horario: str = "próximo ciclo"
+    reservar: bool = False
 
-    candidatos = []
+    @property
+    def pasta(self) -> dict:
+        return self.post.pasta
+
+    @property
+    def props(self) -> dict:
+        return self.pasta.get("appProperties") or {}
+
+    @property
+    def invalido(self) -> bool:
+        """Mesmo post.json que já falhou na validação: não tenta de novo até ser editado."""
+        return self.props.get("pub_invalido") == self.hash_json
+
+
+def redes_do_post(post: Post, ativas: list[str], pasta: dict | None = None) -> list[str]:
+    guardadas = ((pasta or {}).get("appProperties") or {}).get("pub_redes")
+    if guardadas:
+        pedidas = guardadas.split(",")
+    else:
+        pedidas = post.redes_pedidas or ativas
+    return [r for r in REDES_CONHECIDAS if r in pedidas and r in ativas]
+
+
+def carregar_item(drive, pasta: dict, ativas: list[str]) -> Item | None:
+    arquivos = {a["name"]: a for a in drive.listar(pasta["id"])}
+    if "post.json" not in arquivos:
+        return None
+    bruto = drive.baixar(arquivos["post.json"]["id"])
+    hash_json = hashlib.sha1(bruto).hexdigest()[:12]
+    try:
+        dados = json.loads(bruto.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as e:
+        dados = None
+        post = Post(pasta=pasta, erro_leitura=f"post.json não é JSON válido ({e})")
+    if dados is not None:
+        post = Post.de_json(pasta, dados)
+    item = Item(post, arquivos, hash_json)
+    item.redes = redes_do_post(post, ativas, pasta)
+    return item
+
+
+def coletar(drive, cfg: Config) -> list[Item]:
+    itens = []
     for raiz in cfg.aprovados_ids:
         for pasta in drive.listar(raiz, so_pastas=True):
             if deve_pular(pasta):
                 continue
-            post, arquivos = carregar_post(drive, pasta)
-            if post is None:
+            item = carregar_item(drive, pasta, cfg.redes_ativas)
+            if item is None:
                 print(f"- {pasta['name']}: sem post.json, pulando")
                 continue
-            candidatos.append((post, arquivos))
+            itens.append(item)
+    return itens
 
-    if not candidatos:
-        print("Nada para publicar.")
-        return 0
 
-    storage = Storage(cfg.supabase_url, cfg.supabase_key, cfg.bucket)
-    ig = None if args.dry_run else Instagram(cfg.ig_token, cfg.ig_user_id)
+def planejar(itens: list[Item], grade: fila.Grade | None, agora: datetime) -> None:
+    """Define quando cada item sai. Vagas da fila nunca se repetem."""
+    sem_horario = []
+    for it in itens:
+        if it.post.erro_leitura or it.invalido:
+            continue
+        if it.post.publicar_em is not None:
+            it.quando, it.origem_horario = it.post.publicar_em, "agendado"
+        else:
+            sem_horario.append(it)
+    if grade is None:
+        return
+    ocupadas = [it.quando for it in itens if it.quando is not None]
+    novos = []
+    for it in sem_horario:
+        vaga = it.props.get("fila_vaga")
+        if vaga and it.props.get("fila_grade") == grade.assinatura:
+            it.quando, it.origem_horario = fila.ler_data(vaga), "fila"
+            ocupadas.append(it.quando)
+        elif not any(status(it.pasta, r) for r in it.redes):
+            novos.append(it)   # já começou a sair em alguma rede: não toma vaga nova
+    novos.sort(key=lambda it: it.pasta["name"])   # AAAA-MM-DD-slug: o mais antigo primeiro
+    distribuidas = fila.distribuir([it.pasta["id"] for it in novos], ocupadas, grade, agora)
+    for it in novos:
+        it.quando, it.origem_horario, it.reservar = distribuidas[it.pasta["id"]], "fila", True
 
-    for post, arquivos in candidatos:
-        nome = post.pasta["name"]
+
+def medidas_sem_baixar(item: Item) -> dict[str, Midia]:
+    infos = {}
+    for nome in item.post.midias + ([item.post.capa] if item.post.capa else []):
+        arq = item.arquivos.get(nome)
+        if arq is None:
+            continue
+        infos[nome] = midia.info_de_drive(arq) or Midia(nome, "video" if e_video(nome) else "imagem")
+    return infos
+
+
+def situacao(item: Item, cfg: Config, agora: datetime) -> str:
+    if item.post.erro_leitura:
+        return f"inválido: {item.post.erro_leitura}"
+    if item.invalido:
+        return f"inválido: {item.props.get('pub_erro', 'veja o último run')}"
+    feitas = [r for r in item.redes if status(item.pasta, r) == "publicado"]
+    paradas = [r for r in item.redes if status(item.pasta, r) == "erro"]
+    partes = []
+    if paradas:
+        partes.append("erro em " + ", ".join(
+            f"{relatorio.ROTULO_REDE[r]} ({tentativas(item.pasta, r)}/{cfg.max_tentativas})"
+            for r in paradas))
+    if feitas:
+        partes.append("já saiu em " + ", ".join(relatorio.ROTULO_REDE[r] for r in feitas))
+    res = midia.validar(item.post, medidas_sem_baixar(item), item.redes, cfg.redes_ativas)
+    if not res.ok:
+        partes.append(f"vai falhar: {res.erros[0]}")
+    if not partes:
+        partes.append("sai agora" if item.post.esta_na_hora(agora, item.quando) else "aguardando")
+    return "; ".join(partes)
+
+
+def linhas_agenda(itens: list[Item], cfg: Config, agora: datetime) -> list[relatorio.LinhaAgenda]:
+    linhas = []
+    for it in itens:
+        origem = it.origem_horario
+        if origem == "fila" and it.reservar:
+            origem = "fila, prevista"
+        linhas.append(relatorio.LinhaAgenda(it.pasta["name"], it.post.tipo, it.redes, it.quando,
+                                            origem, situacao(it, cfg, agora)))
+    return linhas
+
+
+# ------------------------------------------------------------ publicação ---
+
+class Clientes:
+    """Cria o cliente de cada rede só quando precisa (e uma vez por rodada)."""
+
+    def __init__(self, cfg: Config):
+        self.cfg, self.cache = cfg, {}
+
+    def __call__(self, rede: str):
+        if rede not in self.cache:
+            c = self.cfg
+            if rede == "instagram":
+                self.cache[rede] = Instagram(c.ig_token, c.ig_user_id)
+            elif rede == "facebook":
+                self.cache[rede] = Facebook(c.fb_page_id, c.fb_page_token, c.ig_token)
+            else:
+                self.cache[rede] = Threads(c.threads_token, c.threads_user_id)
+        return self.cache[rede]
+
+
+def baixar_midias(item: Item, drive) -> tuple[dict[str, Midia], dict[str, bytes]]:
+    """Baixa e mede. Não sobe nada (isso só depois da validação)."""
+    dados, infos = {}, {}
+    for nome in item.post.midias + ([item.post.capa] if item.post.capa else []):
+        if nome in item.arquivos and nome not in dados:
+            dados[nome] = drive.baixar(item.arquivos[nome]["id"])
+            infos[nome] = midia.info_de_bytes(nome, dados[nome])
+    return infos, dados
+
+
+def subir_midias(item: Item, dados: dict[str, bytes], storage, enviados: list[str]):
+    post, slug = item.post, item.pasta["name"]
+    itens = []
+    for i, nome in enumerate(post.midias):
+        if e_video(nome):
+            ext = os.path.splitext(nome)[1].lower()
+            caminho = f"{slug}/{i + 1:02d}{ext}"
+            url = storage.subir(caminho, dados[nome], midia.tipo_conteudo(nome))
+            itens.append({"url": url, "video": True, "alt": None})
+        else:
+            jpeg, _ = para_jpeg(dados[nome], checar_proporcao=post.tipo != "reels")
+            caminho = f"{slug}/{i + 1:02d}.jpg"
+            url = storage.subir(caminho, jpeg)
+            alt = post.alt_text[i] if i < len(post.alt_text) else None
+            itens.append({"url": url, "video": False, "alt": alt})
+        enviados.append(caminho)
+    capa_url = None
+    if post.tipo == "reels" and post.capa:
+        jpeg, _ = para_jpeg(dados[post.capa], checar_proporcao=False)
+        caminho = f"{slug}/capa.jpg"
+        capa_url = storage.subir(caminho, jpeg)
+        enviados.append(caminho)
+    return itens, capa_url
+
+
+def finalizar(drive, item: Item, cfg: Config) -> None:
+    nome = item.pasta["name"]
+    marcar(drive, item.pasta, {"pub_status": "publicado"},
+           novo_nome=nome if nome.startswith(PREFIXO_PUBLICADO) else PREFIXO_PUBLICADO + nome)
+    if cfg.publicados_id:
         try:
-            post.validar()
-            if not post.esta_na_hora(agora):
-                print(f"- {nome}: agendado para {post.publicar_em.isoformat()}, ainda não")
-                continue
-            if args.dry_run:
-                print(f"- {nome}: publicaria {len(post.imagens)} imagem(ns)")
-                continue
+            drive.mover(item.pasta, cfg.publicados_id)
+        except Exception as e:  # mover é opcional; a marca já evita repost
+            print(f"  aviso: não consegui mover para Publicados ({e})")
 
-            # trava: marca antes de publicar para um 2o run não duplicar o post
-            drive.marcar(post.pasta, {"ig_status": "publicando"})
-            media_id, link = publicar_post(post, arquivos, drive, storage, ig)
-            drive.marcar(post.pasta, {"ig_status": "publicado", "ig_media_id": media_id},
-                         novo_nome=PREFIXO_PUBLICADO + nome)
-            if cfg.publicados_id:
-                try:
-                    drive.mover(post.pasta, cfg.publicados_id)
-                except Exception as e:  # mover é opcional; a marca já evita repost
-                    print(f"  aviso: não consegui mover para Publicados ({e})")
-            print(f"✔ {nome}: publicado {link}")
+
+def publicar_item(item: Item, drive, storage, clientes, cfg: Config, agora: datetime,
+                  eventos: list[relatorio.Evento]) -> int:
+    """Publica um item nas redes pendentes. Devolve o número de falhas."""
+    post, nome = item.post, item.pasta["name"]
+    pendentes = [r for r in item.redes if rede_pendente(item.pasta, r, cfg.max_tentativas)]
+
+    def falha_validacao(msg: str) -> int:
+        print(f"✘ {nome}: {msg}")
+        marcar(drive, item.pasta, {"pub_status": "invalido", "pub_invalido": item.hash_json,
+                                   "pub_erro": msg[:90]})
+        eventos.append(relatorio.Evento(nome, "validação", False, msg))
+        return 1
+
+    if post.erro_leitura:
+        return falha_validacao(post.erro_leitura)
+
+    infos, dados = baixar_midias(item, drive)
+    res = midia.validar(post, infos, item.redes, cfg.redes_ativas, agora)
+    for aviso in res.avisos:
+        print(f"  aviso: {aviso}")
+    if not res.ok:
+        return falha_validacao("; ".join(res.erros))
+
+    falhas, enviados = 0, []
+    try:
+        try:
+            itens, capa_url = subir_midias(item, dados, storage, enviados)
         except Exception as e:
-            falhas += 1
-            print(f"✘ {nome}: {e}")
-            if not args.dry_run:
+            print(f"✘ {nome}: não consegui preparar as mídias ({e})")
+            eventos.append(relatorio.Evento(nome, "mídias", False, str(e)))
+            return 1
+        for rede in pendentes:
+            pref = PREFIXO[rede]
+            # trava: marca antes de publicar para um 2o run não duplicar o post
+            marcar(drive, item.pasta, {f"{pref}_status": "publicando", "pub_redes": ",".join(item.redes)})
+            try:
+                media_id, link = clientes(rede).publicar_post(post.tipo, itens, texto_para_rede(post, rede),
+                                                              post.ia, capa_url)
+                marcar(drive, item.pasta, {f"{pref}_status": "publicado", CHAVE_ID[rede]: media_id,
+                                           f"{pref}_erro": None})
+                eventos.append(relatorio.Evento(nome, rede, True, link))
+                print(f"✔ {nome}: {rede} {link}")
+            except Exception as e:
+                falhas += 1
+                n = tentativas(item.pasta, rede) + 1
+                print(f"✘ {nome}: {rede} falhou (tentativa {n}/{cfg.max_tentativas}): {e}")
+                eventos.append(relatorio.Evento(nome, rede, False, str(e)))
                 try:
-                    drive.marcar(post.pasta, {"ig_status": "erro", "ig_erro": str(e)[:90]})
+                    marcar(drive, item.pasta, {f"{pref}_status": "erro", f"{pref}_tentativas": str(n),
+                                               f"{pref}_erro": str(e)[:80]})
                 except Exception:
                     pass
+    finally:
+        storage.apagar(enviados)
 
+    if item.redes and all(status(item.pasta, r) == "publicado" for r in item.redes):
+        finalizar(drive, item, cfg)
+    return falhas
+
+
+# ------------------------------------------------------------- comandos ---
+
+def cmd_validar(alvo: str) -> int:
+    ativas = ler_redes_ativas(opcional("REDES_ATIVAS"))
+    if os.path.isdir(alvo):
+        pasta = {"id": "local", "name": os.path.basename(os.path.abspath(alvo))}
+        nomes = os.listdir(alvo)
+        if "post.json" not in nomes:
+            print("ERRO: a pasta não tem post.json")
+            return 1
+        with open(os.path.join(alvo, "post.json"), "rb") as f:
+            bruto = f.read()
+        ler = lambda n: open(os.path.join(alvo, n), "rb").read()  # noqa: E731
+    else:
+        drive = Drive(json.loads(env("GDRIVE_SA_JSON")))
+        pasta = drive.pasta(alvo)
+        arquivos = {a["name"]: a for a in drive.listar(alvo)}
+        nomes = list(arquivos)
+        if "post.json" not in arquivos:
+            print("ERRO: a pasta não tem post.json")
+            return 1
+        bruto = drive.baixar(arquivos["post.json"]["id"])
+        ler = lambda n: drive.baixar(arquivos[n]["id"])  # noqa: E731
+    try:
+        post = Post.de_json(pasta, json.loads(bruto.decode("utf-8")))
+    except (UnicodeDecodeError, json.JSONDecodeError) as e:
+        post = Post(pasta=pasta, erro_leitura=f"post.json não é JSON válido ({e})")
+    infos = {}
+    for n in post.midias + ([post.capa] if post.capa else []):
+        if n in nomes and n not in infos:
+            infos[n] = midia.info_de_bytes(n, ler(n))
+    redes = redes_do_post(post, ativas)
+    res = midia.validar(post, infos, redes, ativas, datetime.now(timezone.utc))
+    print(f"{pasta['name']} ({post.tipo}; redes: {', '.join(redes) or 'nenhuma'})")
+    print(res.texto())
+    relatorio.escrever_summary(f"## Validação de {pasta['name']}\n\n```\n{res.texto()}\n```\n")
+    return 0 if res.ok else 1
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser()
+    grupo = parser.add_mutually_exclusive_group()
+    grupo.add_argument("--dry-run", action="store_true")
+    grupo.add_argument("--agenda", action="store_true")
+    grupo.add_argument("--validar", metavar="ALVO")
+    args = parser.parse_args(argv if argv is not None else sys.argv[1:])
+
+    if args.validar:
+        return cmd_validar(args.validar)
+
+    publicar_de_verdade = not (args.dry_run or args.agenda)
+    cfg = Config.do_ambiente(publicar=publicar_de_verdade)
+    drive = Drive(cfg.sa_info)
+    agora = datetime.now(timezone.utc)
+    itens = coletar(drive, cfg)
+    planejar(itens, cfg.grade, agora)
+
+    if args.agenda:
+        texto = relatorio.markdown_agenda(linhas_agenda(itens, cfg, agora))
+        print(texto)
+        relatorio.escrever_summary(texto)
+        return 0
+
+    eventos: list[relatorio.Evento] = []
+    falhas = 0
+    storage = Storage(cfg.supabase_url, cfg.supabase_key, cfg.bucket) if publicar_de_verdade else None
+    clientes = Clientes(cfg)
+
+    for item in sorted(itens, key=lambda it: (it.quando is not None,
+                                              it.quando.timestamp() if it.quando else 0)):
+        nome = item.pasta["name"]
+        if item.invalido:
+            continue   # já avisado; volta a ser tentado quando o post.json mudar
+        if publicar_de_verdade and item.reservar:
+            marcar(drive, item.pasta, {"fila_vaga": item.quando.isoformat(),
+                                       "fila_grade": cfg.grade.assinatura})
+            print(f"- {nome}: entrou na fila para {fila.formatar(item.quando)}")
+        pendentes = [r for r in item.redes if rede_pendente(item.pasta, r, cfg.max_tentativas)]
+        if not item.post.erro_leitura and not pendentes:
+            if item.redes and all(status(item.pasta, r) == "publicado" for r in item.redes):
+                if publicar_de_verdade:
+                    finalizar(drive, item, cfg)
+            else:
+                print(f"- {nome}: parado ({situacao(item, cfg, agora)})")
+            continue
+        if not item.post.esta_na_hora(agora, item.quando):
+            print(f"- {nome}: sai {fila.formatar(item.quando)} ({item.origem_horario})")
+            continue
+        if not publicar_de_verdade:
+            res = midia.validar(item.post, medidas_sem_baixar(item), item.redes, cfg.redes_ativas, agora)
+            alvo = ", ".join(pendentes)
+            print(f"- {nome}: publicaria {item.post.tipo} com {len(item.post.midias)} item(ns) em {alvo}")
+            if res.erros or res.avisos:
+                print("  " + res.texto().replace("\n", "\n  "))
+            continue
+        try:
+            falhas += publicar_item(item, drive, storage, clientes, cfg, agora, eventos)
+        except Exception as e:  # rede caiu, Drive falhou...: não derruba os outros posts
+            falhas += 1
+            print(f"✘ {nome}: {e}")
+            eventos.append(relatorio.Evento(nome, "geral", False, str(e)))
+
+    if not eventos and not args.dry_run:
+        print("Nada para publicar.")
+    if publicar_de_verdade:
+        resumo = relatorio.markdown_resultado(eventos)
+        agenda = relatorio.markdown_agenda(linhas_agenda(
+            [it for it in itens if not deve_pular(it.pasta)], cfg, agora))
+        relatorio.escrever_summary(resumo + "\n" + agenda)
+        if eventos:
+            try:
+                motivo = relatorio.avisar_por_issue(resumo)
+                if motivo and motivo != "desligado":
+                    print(f"  aviso: não comentei na issue ({motivo})")
+            except Exception as e:
+                print(f"  aviso: não consegui comentar na issue ({e})")
     return 1 if falhas else 0
 
 
