@@ -59,15 +59,40 @@ def validade(token: str, app_id: str, app_secret: str) -> int:
     return int(dados.get("expires_at") or 0)
 
 
-def checar_pagina(page_id: str, page_token: str | None, ig_token: str) -> str:
-    """Devolve o nome da Página ou levanta RuntimeError."""
-    token = page_token
-    if not token:
-        r = requests.get(f"{GRAPH}/{page_id}", params={"fields": "access_token", "access_token": ig_token},
-                         timeout=30)
-        token = _json(r).get("access_token")
-        if not token:
-            raise RuntimeError("o META_ACCESS_TOKEN não dá acesso à Página (falta permissão de Página ou FB_PAGE_TOKEN)")
+def _msg(corpo: dict, r) -> str:
+    erro = corpo.get("error", {})
+    return erro.get("message", str(r.status_code)) if isinstance(erro, dict) else str(erro)
+
+
+def token_da_pagina(page_id: str, token: str) -> tuple[str, str]:
+    """Token da Página pedido com o token do usuário do sistema: primeiro
+    GET /{page_id}?fields=access_token, depois GET /me/accounts. Devolve (token, rota)."""
+    r = requests.get(f"{GRAPH}/{page_id}", params={"fields": "access_token", "access_token": token}, timeout=30)
+    corpo = _json(r)
+    if corpo.get("access_token"):
+        return corpo["access_token"], f"GET /{page_id}?fields=access_token"
+    erro_direto = _msg(corpo, r) if (r.status_code >= 400 or "error" in corpo) else "sem access_token"
+    r = requests.get(f"{GRAPH}/me/accounts",
+                     params={"fields": "id,name,access_token", "limit": 100, "access_token": token}, timeout=30)
+    corpo = _json(r)
+    if r.status_code >= 400 or "error" in corpo:
+        raise RuntimeError(f"o META_ACCESS_TOKEN não deu o token da Página. Direto: {erro_direto} | "
+                           f"/me/accounts: {_msg(corpo, r)}")
+    for conta in corpo.get("data", []):
+        if str(conta.get("id")) == str(page_id) and conta.get("access_token"):
+            return conta["access_token"], "GET /me/accounts"
+    raise RuntimeError(f"a Página {page_id} não está em /me/accounts do META_ACCESS_TOKEN "
+                       f"(direto: {erro_direto}). Atribua a Página ao usuário do sistema ou use FB_PAGE_TOKEN.")
+
+
+def checar_pagina(page_id: str, page_token: str | None, meta_token: str) -> str:
+    """Devolve o nome da Página ou levanta RuntimeError. Avisa qual token foi usado."""
+    if page_token:
+        token = page_token
+        print("Facebook: usando FB_PAGE_TOKEN (tem prioridade sobre META_ACCESS_TOKEN)")
+    else:
+        token, rota = token_da_pagina(page_id, meta_token)
+        print(f"Facebook: token da Página obtido por {rota}")
     r = requests.get(f"{GRAPH}/{page_id}", params={"fields": "name", "access_token": token}, timeout=30)
     corpo = _json(r)
     if r.status_code >= 400 or "error" in corpo:
@@ -89,10 +114,14 @@ def renovar_threads(token: str) -> tuple[str, int]:
 
 
 def main(agora: datetime | None = None) -> int:
-    token = (os.environ.get("META_ACCESS_TOKEN", "").strip()
-             or os.environ.get("IG_TOKEN", "").strip())   # nome antigo, reserva durante a transição
-    if not token:
-        raise SystemExit("Variável de ambiente ausente: META_ACCESS_TOKEN")
+    token = os.environ.get("META_ACCESS_TOKEN", "").strip()
+    if token:
+        print("Usando META_ACCESS_TOKEN.")
+    else:
+        token = os.environ.get("IG_TOKEN", "").strip()   # nome antigo, reserva durante a transição
+        if not token:
+            raise SystemExit("Variável de ambiente ausente: META_ACCESS_TOKEN")
+        print("Aviso: META_ACCESS_TOKEN vazio; usando IG_TOKEN (nome antigo, pode não ter permissão de Página).")
     agora = agora or datetime.now(timezone.utc)
     codigo = 0
 

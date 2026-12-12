@@ -368,3 +368,46 @@ def test_validar_pasta_local(tmp_path, capsys):
     assert "6 hashtags" in capsys.readouterr().out
     (tmp_path / "post.json").write_text(json.dumps(POST))
     assert p.main(["--validar", str(tmp_path)]) == 0
+
+
+# ------------------------------------------------------- token da Meta ---
+
+def test_meta_token_prefere_meta_access_token(monkeypatch):
+    monkeypatch.setenv("META_ACCESS_TOKEN", "novo")
+    monkeypatch.setenv("IG_TOKEN", "antigo")
+    assert p.meta_token() == ("novo", "META_ACCESS_TOKEN")
+
+
+def test_meta_token_usa_ig_token_como_reserva_e_avisa(monkeypatch, capsys):
+    monkeypatch.delenv("META_ACCESS_TOKEN", raising=False)
+    monkeypatch.setenv("IG_TOKEN", "TOKVELHO")
+    assert p.meta_token() == ("TOKVELHO", "IG_TOKEN")
+    out = capsys.readouterr().out
+    assert "usando IG_TOKEN" in out and "TOKVELHO" not in out
+
+
+def test_meta_token_ausente(monkeypatch):
+    monkeypatch.delenv("META_ACCESS_TOKEN", raising=False)
+    monkeypatch.delenv("IG_TOKEN", raising=False)
+    with pytest.raises(SystemExit, match="META_ACCESS_TOKEN"):
+        p.meta_token()
+
+
+class _FbFalso:
+    def __init__(self, page_id, page_token, token_usuario):
+        self.args = (page_id, page_token, token_usuario)
+        self.origem_token = "FB_PAGE_TOKEN" if page_token else "token da Página obtido por GET /me/accounts"
+
+
+@pytest.mark.parametrize("page_token,esperado", [
+    ("PAGETOK", "facebook: usando FB_PAGE_TOKEN"),
+    (None, "facebook: usando token da Página obtido por GET /me/accounts com META_ACCESS_TOKEN"),
+])
+def test_clientes_facebook_avisa_qual_token(monkeypatch, capsys, page_token, esperado):
+    monkeypatch.setattr(p, "Facebook", _FbFalso)
+    cfg = p.Config(aprovados_ids=["A"], publicados_id=None, sa_info={}, ig_token="SEGREDO",
+                   meta_token_origem="META_ACCESS_TOKEN", fb_page_id="555", fb_page_token=page_token)
+    fb = p.Clientes(cfg)("facebook")
+    assert fb.args == ("555", page_token, "SEGREDO")
+    out = capsys.readouterr().out
+    assert esperado in out and "SEGREDO" not in out and "PAGETOK" not in out

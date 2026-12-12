@@ -10,6 +10,7 @@ aprovados no Google Drive. Roda via GitHub Actions (cron). Python 3.12, sem fram
 - `fila.py`: fuso (America/Sao_Paulo), leitura de datas e fila por horários fixos.
 - `relatorio.py`: resumo no job summary, agenda e aviso opcional por issue.
 - `verificar_token.py`: confere tokens e renova o do Threads.
+- `tools/diagnostico_meta.py`: diagnóstico local (lê o .env): escopos do token e se o token da Página sai, sem imprimir tokens.
 
 ## Contrato do post.json
 - Obrigatórios: `imagens` (ou `midias`: PNG/JPG/MP4/MOV), `legenda`.
@@ -20,6 +21,8 @@ aprovados no Google Drive. Roda via GitHub Actions (cron). Python 3.12, sem fram
 ## Regras
 - Instagram API com login unificado: host graph.facebook.com, versão em GRAPH_VERSION (padrão v27.0).
 - Token da Meta (Instagram e Página): META_ACCESS_TOKEN; IG_TOKEN (nome antigo) só como reserva.
+- Facebook: FB_PAGE_TOKEN tem prioridade; senão o token da Página vem de GET /{FB_PAGE_ID}?fields=access_token
+  e, se falhar, de GET /me/accounts. O log diz qual token foi usado, nunca o valor.
 - ID da conta: IG_USER_ID ou GET /me/assigned_instagram_accounts (o /me não devolve a conta).
 - Threads: graph.threads.com/v1.0; token de 60 dias renovado pelo workflow "Verificar token".
 - Imagens viram JPEG; feed de 4:5 a 1.91:1; carrossel máx. 10; no máximo HASHTAGS_MAX (5) hashtags.

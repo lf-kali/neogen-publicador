@@ -54,12 +54,16 @@ def opcional(nome: str, padrao: str | None = None) -> str | None:
     return os.environ.get(nome, "").strip() or padrao
 
 
-def meta_token() -> str:
-    """Token da Meta (Instagram e Página do Facebook). IG_TOKEN é o nome antigo, aceito como reserva."""
-    valor = opcional("META_ACCESS_TOKEN") or opcional("IG_TOKEN")
-    if not valor:
-        sys.exit("Variável de ambiente ausente: META_ACCESS_TOKEN")
-    return valor
+def meta_token() -> tuple[str, str]:
+    """Token da Meta (Instagram e Página do Facebook) e o nome da variável de onde veio.
+    IG_TOKEN é o nome antigo, aceito como reserva."""
+    for nome in ("META_ACCESS_TOKEN", "IG_TOKEN"):
+        valor = opcional(nome)
+        if valor:
+            if nome == "IG_TOKEN":
+                print("aviso: META_ACCESS_TOKEN vazio; usando IG_TOKEN (nome antigo, pode não ter permissão de Página)")
+            return valor, nome
+    sys.exit("Variável de ambiente ausente: META_ACCESS_TOKEN")
 
 
 def ler_redes_ativas(texto: str | None) -> list[str]:
@@ -76,6 +80,7 @@ class Config:
     publicados_id: str | None
     sa_info: dict
     ig_token: str | None = None          # META_ACCESS_TOKEN (Instagram e Página)
+    meta_token_origem: str = ""          # nome da variável lida (META_ACCESS_TOKEN ou IG_TOKEN)
     ig_user_id: str | None = None
     supabase_url: str | None = None
     supabase_key: str | None = None
@@ -113,7 +118,7 @@ class Config:
             cfg.supabase_url = env("SUPABASE_URL").rstrip("/")
             cfg.supabase_key = env("SUPABASE_SERVICE_KEY")
             if "instagram" in redes or ("facebook" in redes and not cfg.fb_page_token):
-                cfg.ig_token = meta_token()
+                cfg.ig_token, cfg.meta_token_origem = meta_token()
             if "facebook" in redes and not cfg.fb_page_id:
                 sys.exit("REDES_ATIVAS tem facebook, mas falta FB_PAGE_ID")
             if "threads" in redes and not cfg.threads_token:
@@ -470,9 +475,15 @@ class Clientes:
         if rede not in self.cache:
             c = self.cfg
             if rede == "instagram":
+                print(f"instagram: usando {c.meta_token_origem or 'META_ACCESS_TOKEN'}")
                 self.cache[rede] = Instagram(c.ig_token, c.ig_user_id)
             elif rede == "facebook":
-                self.cache[rede] = Facebook(c.fb_page_id, c.fb_page_token, c.ig_token)
+                fb = Facebook(c.fb_page_id, c.fb_page_token, c.ig_token)
+                if fb.origem_token == "FB_PAGE_TOKEN":
+                    print("facebook: usando FB_PAGE_TOKEN (tem prioridade sobre META_ACCESS_TOKEN)")
+                else:
+                    print(f"facebook: usando {fb.origem_token} com {c.meta_token_origem or 'META_ACCESS_TOKEN'}")
+                self.cache[rede] = fb
             else:
                 self.cache[rede] = Threads(c.threads_token, c.threads_user_id)
         return self.cache[rede]
