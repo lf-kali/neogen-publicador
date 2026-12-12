@@ -29,7 +29,8 @@ jobs:
         run: command -v ffprobe || (sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ffmpeg)
       - run: python publicar.py
         env:
-          IG_TOKEN: ${{ secrets.IG_TOKEN }}
+          META_ACCESS_TOKEN: ${{ secrets.META_ACCESS_TOKEN }}
+          IG_TOKEN: ${{ secrets.IG_TOKEN }}         # nome antigo: reserva durante a transição
           IG_USER_ID: ${{ vars.IG_USER_ID }}        # opcional
           GDRIVE_SA_JSON: ${{ secrets.GDRIVE_SA_JSON }}
           DRIVE_APROVADOS_IDS: ${{ vars.DRIVE_APROVADOS_IDS }}

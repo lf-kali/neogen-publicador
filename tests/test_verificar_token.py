@@ -34,7 +34,7 @@ AGORA = datetime(2026, 12, 11, tzinfo=timezone.utc)
 
 
 def env(monkeypatch, **valores):
-    for k in ("IG_TOKEN", "META_APP_ID", "META_APP_SECRET", "AVISAR_DIAS", "FB_PAGE_ID", "FB_PAGE_TOKEN",
+    for k in ("META_ACCESS_TOKEN", "IG_TOKEN", "META_APP_ID", "META_APP_SECRET", "AVISAR_DIAS", "FB_PAGE_ID", "FB_PAGE_TOKEN",
               "THREADS_TOKEN", "NOVO_THREADS_TOKEN_ARQUIVO"):
         monkeypatch.delenv(k, raising=False)
     for k, val in valores.items():
@@ -46,14 +46,37 @@ def test_host_e_graph_facebook():
 
 
 def test_verificar_sem_app_secret_so_testa_o_token(monkeypatch, capsys):
-    env(monkeypatch, IG_TOKEN="tok")
+    env(monkeypatch, META_ACCESS_TOKEN="tok")
     monkeypatch.setattr(v, "requests", FakeRequests({"assigned": CONTA}))
     assert v.main(AGORA) == 0
     assert "@neogen" in capsys.readouterr().out
 
 
+def test_ig_token_ainda_funciona_como_reserva(monkeypatch, capsys):
+    env(monkeypatch, IG_TOKEN="antigo")
+    fake = FakeRequests({"assigned": CONTA})
+    monkeypatch.setattr(v, "requests", fake)
+    assert v.main(AGORA) == 0
+    assert "@neogen" in capsys.readouterr().out
+    assert fake.chamadas[0][2]["access_token"] == "antigo"
+
+
+def test_meta_access_token_tem_preferencia_sobre_ig_token(monkeypatch):
+    env(monkeypatch, META_ACCESS_TOKEN="novo", IG_TOKEN="antigo")
+    fake = FakeRequests({"assigned": CONTA})
+    monkeypatch.setattr(v, "requests", fake)
+    assert v.main(AGORA) == 0
+    assert fake.chamadas[0][2]["access_token"] == "novo"
+
+
+def test_sem_token_pede_meta_access_token(monkeypatch):
+    env(monkeypatch)
+    with pytest.raises(SystemExit, match="META_ACCESS_TOKEN"):
+        v.main(AGORA)
+
+
 def test_verificar_token_recusado(monkeypatch):
-    env(monkeypatch, IG_TOKEN="tok")
+    env(monkeypatch, META_ACCESS_TOKEN="tok")
     monkeypatch.setattr(v, "requests", FakeRequests({"assigned": Resp({"error": {"message": "expirou"}}, 400)}))
     with pytest.raises(SystemExit, match="expirou"):
         v.main(AGORA)
@@ -65,7 +88,7 @@ def test_verificar_token_recusado(monkeypatch):
     (int(datetime(2026, 12, 15, tzinfo=timezone.utc).timestamp()), 1),
 ])
 def test_verificar_validade(monkeypatch, expires_at, codigo):
-    env(monkeypatch, IG_TOKEN="tok", META_APP_ID="1", META_APP_SECRET="s")
+    env(monkeypatch, META_ACCESS_TOKEN="tok", META_APP_ID="1", META_APP_SECRET="s")
     fake = FakeRequests({"assigned": CONTA,
                          "debug_token": Resp({"data": {"is_valid": True, "expires_at": expires_at}})})
     monkeypatch.setattr(v, "requests", fake)
@@ -74,7 +97,7 @@ def test_verificar_validade(monkeypatch, expires_at, codigo):
 
 
 def test_pagina_do_facebook(monkeypatch, capsys):
-    env(monkeypatch, IG_TOKEN="tok", FB_PAGE_ID="555")
+    env(monkeypatch, META_ACCESS_TOKEN="tok", FB_PAGE_ID="555")
     fake = FakeRequests({"assigned": CONTA,
                          "/555": lambda prm: Resp({"access_token": "PAGE"} if prm["fields"] == "access_token"
                                                   else {"name": "NeoGen"})})
@@ -84,7 +107,7 @@ def test_pagina_do_facebook(monkeypatch, capsys):
 
 def test_renova_threads_e_grava_arquivo(monkeypatch, tmp_path):
     arquivo = tmp_path / "th"
-    env(monkeypatch, IG_TOKEN="tok", THREADS_TOKEN="velho", NOVO_THREADS_TOKEN_ARQUIVO=str(arquivo))
+    env(monkeypatch, META_ACCESS_TOKEN="tok", THREADS_TOKEN="velho", NOVO_THREADS_TOKEN_ARQUIVO=str(arquivo))
     fake = FakeRequests({"assigned": CONTA,
                          "refresh_access_token": Resp({"access_token": "novo", "expires_in": 5184000})})
     monkeypatch.setattr(v, "requests", fake)
@@ -94,7 +117,7 @@ def test_renova_threads_e_grava_arquivo(monkeypatch, tmp_path):
 
 
 def test_threads_recusado_falha(monkeypatch, tmp_path):
-    env(monkeypatch, IG_TOKEN="tok", THREADS_TOKEN="velho", NOVO_THREADS_TOKEN_ARQUIVO=str(tmp_path / "th"))
+    env(monkeypatch, META_ACCESS_TOKEN="tok", THREADS_TOKEN="velho", NOVO_THREADS_TOKEN_ARQUIVO=str(tmp_path / "th"))
     monkeypatch.setattr(v, "requests", FakeRequests({
         "assigned": CONTA, "refresh_access_token": Resp({"error": {"message": "expired"}}, 400)}))
     assert v.main(AGORA) == 1

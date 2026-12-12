@@ -26,7 +26,8 @@ jobs:
       - run: pip install requests
       - run: python verificar_token.py
         env:
-          IG_TOKEN: ${{ secrets.IG_TOKEN }}
+          META_ACCESS_TOKEN: ${{ secrets.META_ACCESS_TOKEN }}
+          IG_TOKEN: ${{ secrets.IG_TOKEN }}         # nome antigo: reserva durante a transição
           META_APP_ID: ${{ vars.META_APP_ID }}
           META_APP_SECRET: ${{ secrets.META_APP_SECRET }}
           FB_PAGE_ID: ${{ vars.FB_PAGE_ID }}

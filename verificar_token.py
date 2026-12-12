@@ -1,7 +1,7 @@
 """
 Confere os tokens do publicador e renova o do Threads.
 
-Instagram (IG_TOKEN, login unificado): é um "Business Integration System User Access
+Instagram (META_ACCESS_TOKEN, login unificado; IG_TOKEN é o nome antigo, aceito como reserva): é um "Business Integration System User Access
 Token". Pelo padrão da Meta nunca vence; se a configuração do app foi feita com
 validade de 60 dias, ele vence e precisa ser gerado de novo no painel. Este script:
   - testa o token chamando /me/assigned_instagram_accounts;
@@ -9,7 +9,7 @@ validade de 60 dias, ele vence e precisa ser gerado de novo no painel. Este scri
     e falha quando faltam menos de AVISAR_DIAS dias (padrão 10).
 
 Facebook (se FB_PAGE_ID existir): confere se o token da Página (FB_PAGE_TOKEN, ou o
-pedido com IG_TOKEN) ainda abre a Página.
+pedido com META_ACCESS_TOKEN) ainda abre a Página.
 
 Threads (se THREADS_TOKEN existir): o token vale 60 dias e só se renova pela API
 (precisa ter mais de 24 h). O script renova e grava o novo token no arquivo
@@ -67,7 +67,7 @@ def checar_pagina(page_id: str, page_token: str | None, ig_token: str) -> str:
                          timeout=30)
         token = _json(r).get("access_token")
         if not token:
-            raise RuntimeError("o IG_TOKEN não dá acesso à Página (falta permissão de Página ou FB_PAGE_TOKEN)")
+            raise RuntimeError("o META_ACCESS_TOKEN não dá acesso à Página (falta permissão de Página ou FB_PAGE_TOKEN)")
     r = requests.get(f"{GRAPH}/{page_id}", params={"fields": "name", "access_token": token}, timeout=30)
     corpo = _json(r)
     if r.status_code >= 400 or "error" in corpo:
@@ -89,9 +89,10 @@ def renovar_threads(token: str) -> tuple[str, int]:
 
 
 def main(agora: datetime | None = None) -> int:
-    token = os.environ.get("IG_TOKEN", "").strip()
+    token = (os.environ.get("META_ACCESS_TOKEN", "").strip()
+             or os.environ.get("IG_TOKEN", "").strip())   # nome antigo, reserva durante a transição
     if not token:
-        raise SystemExit("Variável de ambiente ausente: IG_TOKEN")
+        raise SystemExit("Variável de ambiente ausente: META_ACCESS_TOKEN")
     agora = agora or datetime.now(timezone.utc)
     codigo = 0
 
@@ -114,7 +115,7 @@ def main(agora: datetime | None = None) -> int:
             print(f"O token vence em {dias} dia(s).")
             if dias < limite:
                 print(f"Faltam menos de {limite} dias: gere um token novo no painel da Meta "
-                      "e atualize o secret IG_TOKEN.")
+                      "e atualize o secret META_ACCESS_TOKEN.")
                 codigo = 1
 
     page_id = os.environ.get("FB_PAGE_ID", "").strip()
