@@ -19,6 +19,7 @@ aprovados no Google Drive. Roda via GitHub Actions (cron). Python 3.12, sem fram
 
 ## Regras
 - Instagram API com login unificado: host graph.facebook.com, versão em GRAPH_VERSION (padrão v27.0).
+- Token da Meta (Instagram e Página): META_ACCESS_TOKEN; IG_TOKEN (nome antigo) só como reserva.
 - ID da conta: IG_USER_ID ou GET /me/assigned_instagram_accounts (o /me não devolve a conta).
 - Threads: graph.threads.com/v1.0; token de 60 dias renovado pelo workflow "Verificar token".
 - Imagens viram JPEG; feed de 4:5 a 1.91:1; carrossel máx. 10; no máximo HASHTAGS_MAX (5) hashtags.

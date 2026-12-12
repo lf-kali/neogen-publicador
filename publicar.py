@@ -54,6 +54,14 @@ def opcional(nome: str, padrao: str | None = None) -> str | None:
     return os.environ.get(nome, "").strip() or padrao
 
 
+def meta_token() -> str:
+    """Token da Meta (Instagram e Página do Facebook). IG_TOKEN é o nome antigo, aceito como reserva."""
+    valor = opcional("META_ACCESS_TOKEN") or opcional("IG_TOKEN")
+    if not valor:
+        sys.exit("Variável de ambiente ausente: META_ACCESS_TOKEN")
+    return valor
+
+
 def ler_redes_ativas(texto: str | None) -> list[str]:
     pedidas = [r.strip().lower() for r in (texto or "instagram").split(",") if r.strip()]
     desconhecidas = [r for r in pedidas if r not in REDES_CONHECIDAS]
@@ -67,7 +75,7 @@ class Config:
     aprovados_ids: list[str]
     publicados_id: str | None
     sa_info: dict
-    ig_token: str | None = None
+    ig_token: str | None = None          # META_ACCESS_TOKEN (Instagram e Página)
     ig_user_id: str | None = None
     supabase_url: str | None = None
     supabase_key: str | None = None
@@ -105,7 +113,7 @@ class Config:
             cfg.supabase_url = env("SUPABASE_URL").rstrip("/")
             cfg.supabase_key = env("SUPABASE_SERVICE_KEY")
             if "instagram" in redes or ("facebook" in redes and not cfg.fb_page_token):
-                cfg.ig_token = env("IG_TOKEN")
+                cfg.ig_token = meta_token()
             if "facebook" in redes and not cfg.fb_page_id:
                 sys.exit("REDES_ATIVAS tem facebook, mas falta FB_PAGE_ID")
             if "threads" in redes and not cfg.threads_token:
