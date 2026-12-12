@@ -125,19 +125,54 @@ class Instagram(_Graph):
 
 # --------------------------------------------------------------- facebook ---
 
+def token_da_pagina(page_id: str, token_usuario: str) -> tuple[str, str]:
+    """Pede o token da Página com um token de usuário do sistema (ou de usuário).
+
+    Tenta GET /{page_id}?fields=access_token; se falhar, procura a Página pelo ID em
+    GET /me/accounts. Devolve (token da Página, rota usada). Nunca loga o token.
+    """
+    g = _Graph(token_usuario)
+    g.nome = "facebook"
+    erro_direto = ""
+    try:
+        token = g._get(page_id, {"fields": "access_token"}).get("access_token")
+        if token:
+            return token, f"GET /{page_id}?fields=access_token"
+        erro_direto = "a resposta veio sem access_token"
+    except RedeErro as e:
+        erro_direto = str(e)
+    params: dict = {"fields": "id,name,access_token", "limit": 100}
+    for _ in range(20):   # até 2000 Páginas
+        try:
+            corpo = g._get("me/accounts", params)
+        except RedeErro as e:
+            raise RedeErro(f"facebook: não consegui o token da Página {page_id}. "
+                           f"Direto: {erro_direto} | /me/accounts: {e}") from None
+        for conta in corpo.get("data", []):
+            if str(conta.get("id")) == str(page_id) and conta.get("access_token"):
+                return conta["access_token"], "GET /me/accounts"
+        depois = (corpo.get("paging") or {}).get("cursors", {}).get("after")
+        if not depois or not (corpo.get("paging") or {}).get("next"):
+            break
+        params = {**params, "after": depois}
+    raise RedeErro(f"facebook: a Página {page_id} não está entre as Páginas do token "
+                   f"(/me/accounts). Direto: {erro_direto}. Confira se a Página foi atribuída ao "
+                   "usuário do sistema no portfólio empresarial, com pages_show_list e pages_manage_posts.")
+
+
 class Facebook(_Graph):
     """Página do Facebook. Precisa de um token de Página com pages_manage_posts,
     pages_read_engagement e pages_show_list."""
     nome = "facebook"
 
     def __init__(self, page_id: str, page_token: str | None = None, token_usuario: str | None = None):
-        if not page_token:
+        if page_token:
+            self.origem_token = "FB_PAGE_TOKEN"
+        else:
             if not token_usuario:
-                raise RedeErro("facebook: falta FB_PAGE_TOKEN")
-            # token de sistema/usuário com acesso à Página: pede o token da Página
-            page_token = _Graph(token_usuario)._get(page_id, {"fields": "access_token"}).get("access_token")
-            if not page_token:
-                raise RedeErro("facebook: o token não deu acesso à Página (falta permissão de Página)")
+                raise RedeErro("facebook: falta META_ACCESS_TOKEN (ou FB_PAGE_TOKEN)")
+            page_token, rota = token_da_pagina(page_id, token_usuario)
+            self.origem_token = f"token da Página obtido por {rota}"
         super().__init__(page_token)
         self.page_id = page_id
 

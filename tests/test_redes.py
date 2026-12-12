@@ -144,6 +144,34 @@ def test_facebook_pega_token_da_pagina_com_token_do_sistema(monkeypatch):
     assert fb.token == "PAGE" and fake.chamadas[0][2]["access_token"] == "SISTEMA"
 
 
+def test_facebook_cai_para_me_accounts_quando_o_pedido_direto_falha(monkeypatch):
+    erro = Resp({"error": {"message": "(#100) requires the 'pages_read_engagement' permission", "code": 100}}, 400)
+    contas = Resp({"data": [{"id": "999", "access_token": "OUTRA"}, {"id": "555", "name": "NeoGen",
+                                                                     "access_token": "PAGE"}], "paging": {}})
+    fake = FakeRequests({"/me/accounts": contas, "/555": erro})
+    monkeypatch.setattr(r, "requests", fake)
+    fb = r.Facebook("555", None, "SISTEMA")
+    assert fb.token == "PAGE" and fb.origem_token == "token da Página obtido por GET /me/accounts"
+    assert all(c[2]["access_token"] == "SISTEMA" for c in fake.chamadas)
+    assert all(c[1].startswith(r.GRAPH + "/") for c in fake.chamadas)
+
+
+def test_facebook_pagina_fora_de_me_accounts_explica(monkeypatch):
+    fake = FakeRequests({"/me/accounts": Resp({"data": [{"id": "999", "access_token": "OUTRA"}]}),
+                         "/555": Resp({"error": {"message": "(#100) Object does not exist"}}, 400)})
+    monkeypatch.setattr(r, "requests", fake)
+    with pytest.raises(r.RedeErro, match="não está entre as Páginas") as e:
+        r.Facebook("555", None, "SISTEMA")
+    assert "SISTEMA" not in str(e.value) and "OUTRA" not in str(e.value)
+
+
+def test_facebook_page_token_tem_prioridade(monkeypatch):
+    fake = FakeRequests({})
+    monkeypatch.setattr(r, "requests", fake)
+    fb = r.Facebook("555", "PAGE", "SISTEMA")
+    assert fb.token == "PAGE" and fb.origem_token == "FB_PAGE_TOKEN" and fake.chamadas == []
+
+
 def test_facebook_foto_e_album(monkeypatch):
     n = {"f": 0}
 

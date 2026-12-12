@@ -105,6 +105,28 @@ def test_pagina_do_facebook(monkeypatch, capsys):
     assert v.main(AGORA) == 0 and "NeoGen" in capsys.readouterr().out
 
 
+def test_pagina_do_facebook_por_me_accounts(monkeypatch, capsys):
+    env(monkeypatch, META_ACCESS_TOKEN="tok", FB_PAGE_ID="555")
+    negado = Resp({"error": {"message": "(#100) requires the 'pages_read_engagement' permission"}}, 400)
+    fake = FakeRequests({"assigned": CONTA,
+                         "/me/accounts": Resp({"data": [{"id": "555", "access_token": "PAGE"}]}),
+                         "/555": lambda prm: Resp({"name": "NeoGen"}) if prm["access_token"] == "PAGE" else negado})
+    monkeypatch.setattr(v, "requests", fake)
+    assert v.main(AGORA) == 0
+    out = capsys.readouterr().out
+    assert "GET /me/accounts" in out and "NeoGen" in out and "PAGE" not in out.replace("Página", "")
+
+
+def test_fb_page_token_tem_prioridade_e_avisa(monkeypatch, capsys):
+    env(monkeypatch, META_ACCESS_TOKEN="tok", FB_PAGE_ID="555", FB_PAGE_TOKEN="PAGETOK")
+    fake = FakeRequests({"assigned": CONTA, "/555": Resp({"name": "NeoGen"})})
+    monkeypatch.setattr(v, "requests", fake)
+    assert v.main(AGORA) == 0
+    out = capsys.readouterr().out
+    assert "usando FB_PAGE_TOKEN" in out and "PAGETOK" not in out
+    assert [c[2]["access_token"] for c in fake.chamadas if "/555" in c[1]] == ["PAGETOK"]
+
+
 def test_renova_threads_e_grava_arquivo(monkeypatch, tmp_path):
     arquivo = tmp_path / "th"
     env(monkeypatch, META_ACCESS_TOKEN="tok", THREADS_TOKEN="velho", NOVO_THREADS_TOKEN_ARQUIVO=str(arquivo))
