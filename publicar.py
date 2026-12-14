@@ -605,6 +605,9 @@ def publicar_item(item: Item, drive, storage, clientes, cfg: Config, agora: date
 
 def avisar_publicacoes(eventos: list[relatorio.Evento]) -> None:
     """Um e-mail por post (pasta) que publicou ou falhou nesta rodada."""
+    if not aviso_email.configurado():
+        print(f"  aviso: {aviso_email.nao_configurado()}")   # uma vez por rodada, só nomes
+        return
     por_pasta: dict[str, list[relatorio.Evento]] = {}
     for e in eventos:
         por_pasta.setdefault(e.pasta, []).append(e)
@@ -636,7 +639,10 @@ def cmd_vespera(cfg: Config, itens: list[Item], agora: datetime) -> int:
     else:
         assunto, corpo = aviso_email.email_vagas_vazias(vazias)
         texto = "## Véspera\n\n" + corpo
-        aviso_email.avisar(assunto, corpo)
+        if aviso_email.configurado():
+            aviso_email.avisar(assunto, corpo)
+        else:
+            print(f"  aviso: {aviso_email.nao_configurado()}")
     print(texto)
     relatorio.escrever_summary(texto)
     return 0

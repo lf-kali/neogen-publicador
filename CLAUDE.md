@@ -41,8 +41,10 @@ aprovados no Google Drive. Roda via GitHub Actions (cron). Python 3.12, sem fram
   Toda vaga da grade precisa cair na janela (teste em tests/test_fila.py lê o cron do YAML).
 - Grade da NeoGen: seg 19:00, qua 12:00, sex 21:00, sab 20:00 (variable GRADE_HORARIOS).
 - E-mail: um por post a cada rodada que publicou ou falhou (rede, link, hora de Brasília ou erro).
-  `--vespera` (vespera.yml, 12h07 diário) avisa vaga de amanhã sem post. Sem SMTP_USUARIO, SMTP_SENHA
-  e AVISO_EMAIL_PARA não envia; falha de e-mail nunca derruba a publicação. Testes nunca abrem SMTP real.
+  `--vespera` (vespera.yml, 12h07 diário) avisa vaga de amanhã sem post. SMTP_USUARIO, SMTP_SENHA e
+  AVISO_EMAIL_PARA são secrets (repo público: variable aparece no log; teste garante). Sem eles não envia
+  e avisa uma vez por rodada só com o nome do que falta; falha de e-mail nunca derruba a publicação.
+  Log nunca mostra endereço de e-mail nem senha (aviso_email.sem_enderecos). Testes nunca abrem SMTP real.
 - Analytics: insights.py (segundas 10h23) lê os posts dos últimos INSIGHTS_DIAS (90) dias: reach, views, saved,
   shares (/insights) + like_count, comments_count. Supabase "NeoGen Auto Post": `ig_posts` (tipo reels|carrossel|
   foto|video, dia/hora de Brasília), `ig_insights` (PK media_id + semana = segunda da coleta; não duplica a semana),
