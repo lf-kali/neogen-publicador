@@ -44,6 +44,7 @@ no ciclo seguinte. O GitHub pode atrasar o agendamento alguns minutos.
 | Agenda de posts (`agenda.yml`) | manual | lista o que está aprovado e quando sai |
 | Validar post (`validar.yml`) | manual | valida uma pasta sem publicar |
 | Verificar token (`verificar-token.yml`) | segundas 9h17 | confere os tokens e renova o do Threads |
+| Coletar analytics (`insights.yml`) | segundas 10h23 | grava as métricas dos posts no Supabase |
 
 ## E-mails
 
@@ -63,13 +64,40 @@ gh variable set AVISO_EMAIL_PARA --repo lf-kali/neogen-publicador --body "quem-r
 
 Sem essas três configurações nada é enviado e o publicador segue normalmente.
 
+## Analytics do Instagram
+
+Toda segunda, `insights.py` lê cada post dos últimos 90 dias (`INSIGHTS_DIAS`) e grava no
+Supabase (projeto "NeoGen Auto Post"):
+
+- `ig_posts`: um por post, com tipo (reels, carrossel, foto, video), data, dia da semana e hora
+  de Brasília e o link;
+- `ig_insights`: uma linha por post e por semana, com alcance, visualizações, salvamentos,
+  compartilhamentos, curtidas, comentários e a idade do post em dias. Rodar de novo na mesma
+  semana atualiza a linha; semana nova acumula;
+- view `ig_desempenho`: a leitura mais recente de cada post, junto com tipo, dia e hora.
+
+Só coleta: a grade não muda sozinha. Depois de 4 a 6 semanas, uma consulta para comparar os
+horários (no SQL Editor do Supabase), olhando posts com pelo menos 7 dias:
+
+```sql
+select dia_semana_nome, to_char(hora_local, 'HH24:MI') as hora, tipo, count(*) as posts,
+       round(avg(alcance)) as alcance_medio, round(avg(visualizacoes)) as views_medias,
+       round(avg(salvamentos + compartilhamentos)) as salv_comp_medios
+from ig_desempenho
+where idade_dias >= 7
+group by dia_semana, dia_semana_nome, hora_local, tipo
+order by dia_semana, hora_local;
+```
+
+As tabelas estão em `supabase/migrations/`. Só a service key lê e grava (RLS sem política).
+
 ## Secrets e variables
 
 | Nome | Tipo | Para quê |
 |---|---|---|
 | `META_ACCESS_TOKEN` | secret | token da Meta (Instagram e Página). `IG_TOKEN` é o nome antigo, aceito como reserva |
 | `GDRIVE_SA_JSON` | secret | service account do Google Drive |
-| `SUPABASE_SERVICE_KEY` | secret | Storage temporário |
+| `SUPABASE_SERVICE_KEY` | secret | Storage temporário e tabelas do analytics |
 | `FB_PAGE_TOKEN` | secret | opcional; se existir, vence o token da Página pedido com o `META_ACCESS_TOKEN` |
 | `THREADS_TOKEN` | secret | só com Threads ligado |
 | `SMTP_USUARIO`, `SMTP_SENHA` | secret | e-mails |
@@ -78,6 +106,7 @@ Sem essas três configurações nada é enviado e o publicador segue normalmente
 | `GRADE_HORARIOS` | variable | grade de horários |
 | `REDES_ATIVAS` | variable | ex. `instagram,facebook` |
 | `AVISO_EMAIL_PARA` | variable | quem recebe os e-mails |
+| `INSIGHTS_DIAS` | variable | opcional; dias de posts relidos pelo analytics (padrão 90) |
 | `FB_PAGE_ID`, `IG_USER_ID` | variable | Página do Facebook; conta do Instagram (opcional) |
 
 Modelo para rodar local: `.env.example` (copie para `.env`, que está no `.gitignore`).
@@ -90,4 +119,5 @@ pip install -r requirements-dev.txt
 pytest -q                                   # testes, sem rede
 python3 tools/diagnostico_meta.py           # escopos do token, Página e insights (lê o .env, nunca mostra token)
 python3 publicar.py --agenda                # o que está aprovado e quando sai (precisa do .env)
+python3 insights.py --dry-run               # mostra as métricas sem gravar (precisa do .env)
 ```

@@ -11,7 +11,8 @@ aprovados no Google Drive. Roda via GitHub Actions (cron). Python 3.12, sem fram
 - `relatorio.py`: resumo no job summary, agenda e aviso opcional por issue.
 - `aviso_email.py`: e-mail por SMTP (Gmail com senha de app): cada publicação e véspera de vaga vazia.
 - `verificar_token.py`: confere tokens e renova o do Threads.
-- `tools/diagnostico_meta.py`: diagnóstico local (lê o .env): escopos do token e se o token da Página sai, sem imprimir tokens.
+- `insights.py`: coleta semanal do analytics do Instagram para o Supabase (insights.yml).
+- `tools/diagnostico_meta.py`: diagnóstico local (lê o .env): escopos do token, insights do último post e se o token da Página sai, sem imprimir tokens.
 
 ## Contrato do post.json
 - Obrigatórios: `imagens` (ou `midias`: PNG/JPG/MP4/MOV), `legenda`.
@@ -42,5 +43,10 @@ aprovados no Google Drive. Roda via GitHub Actions (cron). Python 3.12, sem fram
 - E-mail: um por post a cada rodada que publicou ou falhou (rede, link, hora de Brasília ou erro).
   `--vespera` (vespera.yml, 12h07 diário) avisa vaga de amanhã sem post. Sem SMTP_USUARIO, SMTP_SENHA
   e AVISO_EMAIL_PARA não envia; falha de e-mail nunca derruba a publicação. Testes nunca abrem SMTP real.
+- Analytics: insights.py (segundas 10h23) lê os posts dos últimos INSIGHTS_DIAS (90) dias: reach, views, saved,
+  shares (/insights) + like_count, comments_count. Supabase "NeoGen Auto Post": `ig_posts` (tipo reels|carrossel|
+  foto|video, dia/hora de Brasília), `ig_insights` (PK media_id + semana = segunda da coleta; não duplica a semana),
+  view `ig_desempenho` (última leitura). RLS sem política: só a service key. Migração em supabase/migrations/.
+  Métrica recusada pela Meta vira null. Só coleta: nunca muda a grade sozinho.
 - Nunca logar tokens. Segredos só por variável de ambiente.
 - Testes com fakes (sem rede) em tests/.
