@@ -281,7 +281,7 @@ def validar(post, midias: dict[str, Midia], redes: list[str], ativas: list[str],
 
     if post.publicar_em is not None:
         if not no_ciclo(post.publicar_em):
-            A("publicar_em fora das 8h às 20h30: sai no primeiro ciclo depois disso")
+            A("publicar_em fora das 8h às 21h30: sai no primeiro ciclo depois disso")
         if agora is not None and post.publicar_em < agora:
             A("publicar_em já passou: sai no próximo ciclo")
     return r

@@ -26,6 +26,7 @@ class Evento:
     rede: str
     ok: bool
     detalhe: str   # link ou mensagem de erro
+    quando: object = None   # datetime (aware) em que publicou ou falhou
 
 
 @dataclass

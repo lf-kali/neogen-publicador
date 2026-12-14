@@ -14,6 +14,7 @@ Uso:
   python publicar.py --dry-run       # mostra o que faria, sem publicar nem marcar
   python publicar.py --agenda        # lista o que está aprovado e quando sai
   python publicar.py --validar ALVO  # valida uma pasta local ou o ID de uma pasta do Drive
+  python publicar.py --vespera       # e-mail se alguma vaga da grade de amanhã está sem post
 """
 
 from __future__ import annotations
@@ -24,12 +25,13 @@ import json
 import os
 import sys
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import requests
 from google.oauth2 import service_account
 from googleapiclient.discovery import build
 
+import aviso_email
 import fila
 import midia
 import relatorio
@@ -41,6 +43,10 @@ FOLDER_MIME = "application/vnd.google-apps.folder"
 PREFIXO_PUBLICADO = "✅ "   # vai no nome da pasta depois de publicar em todas as redes
 PREFIXO = {"instagram": "ig", "facebook": "fb", "threads": "th"}
 CHAVE_ID = {"instagram": "ig_media_id", "facebook": "fb_post_id", "threads": "th_media_id"}
+
+
+def agora_utc() -> datetime:
+    return datetime.now(timezone.utc)
 
 
 def env(nome: str) -> str:
@@ -545,7 +551,7 @@ def publicar_item(item: Item, drive, storage, clientes, cfg: Config, agora: date
         print(f"✘ {nome}: {msg}")
         marcar(drive, item.pasta, {"pub_status": "invalido", "pub_invalido": item.hash_json,
                                    "pub_erro": msg[:90]})
-        eventos.append(relatorio.Evento(nome, "validação", False, msg))
+        eventos.append(relatorio.Evento(nome, "validação", False, msg, quando=agora_utc()))
         return 1
 
     if post.erro_leitura:
@@ -564,7 +570,7 @@ def publicar_item(item: Item, drive, storage, clientes, cfg: Config, agora: date
             itens, capa_url = subir_midias(item, dados, storage, enviados)
         except Exception as e:
             print(f"✘ {nome}: não consegui preparar as mídias ({e})")
-            eventos.append(relatorio.Evento(nome, "mídias", False, str(e)))
+            eventos.append(relatorio.Evento(nome, "mídias", False, str(e), quando=agora_utc()))
             return 1
         for rede in pendentes:
             pref = PREFIXO[rede]
@@ -575,13 +581,13 @@ def publicar_item(item: Item, drive, storage, clientes, cfg: Config, agora: date
                                                               post.ia, capa_url)
                 marcar(drive, item.pasta, {f"{pref}_status": "publicado", CHAVE_ID[rede]: media_id,
                                            f"{pref}_erro": None})
-                eventos.append(relatorio.Evento(nome, rede, True, link))
+                eventos.append(relatorio.Evento(nome, rede, True, link, quando=agora_utc()))
                 print(f"✔ {nome}: {rede} {link}")
             except Exception as e:
                 falhas += 1
                 n = tentativas(item.pasta, rede) + 1
                 print(f"✘ {nome}: {rede} falhou (tentativa {n}/{cfg.max_tentativas}): {e}")
-                eventos.append(relatorio.Evento(nome, rede, False, str(e)))
+                eventos.append(relatorio.Evento(nome, rede, False, str(e), quando=agora_utc()))
                 try:
                     marcar(drive, item.pasta, {f"{pref}_status": "erro", f"{pref}_tentativas": str(n),
                                                f"{pref}_erro": str(e)[:80]})
@@ -593,6 +599,47 @@ def publicar_item(item: Item, drive, storage, clientes, cfg: Config, agora: date
     if item.redes and all(status(item.pasta, r) == "publicado" for r in item.redes):
         finalizar(drive, item, cfg)
     return falhas
+
+
+# --------------------------------------------------------------- avisos ---
+
+def avisar_publicacoes(eventos: list[relatorio.Evento]) -> None:
+    """Um e-mail por post (pasta) que publicou ou falhou nesta rodada."""
+    por_pasta: dict[str, list[relatorio.Evento]] = {}
+    for e in eventos:
+        por_pasta.setdefault(e.pasta, []).append(e)
+    for pasta, evs in por_pasta.items():
+        aviso_email.avisar(*aviso_email.email_publicacao(pasta, evs))
+
+
+def vagas_vazias(itens: list[Item], grade: fila.Grade, agora: datetime) -> list[datetime]:
+    """Vagas da grade de amanhã (dia seguinte em Brasília) sem post previsto.
+
+    Rode depois de planejar(): conta o que tem a vaga reservada, o que vai ganhar a
+    vaga na fila e o publicar_em marcado no mesmo minuto.
+    """
+    amanha = agora.astimezone(fila.TZ).date() + timedelta(days=1)
+    vagas = [datetime.combine(amanha, hora, tzinfo=fila.TZ)
+             for dia, hora in grade.vagas if dia == amanha.weekday()]
+    tomadas = {fila._chave(it.quando) for it in itens
+               if it.quando is not None and not it.invalido and not it.post.erro_leitura}
+    return [v for v in vagas if fila._chave(v) not in tomadas]
+
+
+def cmd_vespera(cfg: Config, itens: list[Item], agora: datetime) -> int:
+    if cfg.grade is None:
+        print("GRADE_HORARIOS vazia: não há vagas para conferir.")
+        return 0
+    vazias = vagas_vazias(itens, cfg.grade, agora)
+    if not vazias:
+        texto = "## Véspera\n\nTodas as vagas de amanhã têm post (ou não há vaga amanhã).\n"
+    else:
+        assunto, corpo = aviso_email.email_vagas_vazias(vazias)
+        texto = "## Véspera\n\n" + corpo
+        aviso_email.avisar(assunto, corpo)
+    print(texto)
+    relatorio.escrever_summary(texto)
+    return 0
 
 
 # ------------------------------------------------------------- comandos ---
@@ -640,17 +687,21 @@ def main(argv: list[str] | None = None) -> int:
     grupo.add_argument("--dry-run", action="store_true")
     grupo.add_argument("--agenda", action="store_true")
     grupo.add_argument("--validar", metavar="ALVO")
+    grupo.add_argument("--vespera", action="store_true")
     args = parser.parse_args(argv if argv is not None else sys.argv[1:])
 
     if args.validar:
         return cmd_validar(args.validar)
 
-    publicar_de_verdade = not (args.dry_run or args.agenda)
+    publicar_de_verdade = not (args.dry_run or args.agenda or args.vespera)
     cfg = Config.do_ambiente(publicar=publicar_de_verdade)
     drive = Drive(cfg.sa_info)
     agora = datetime.now(timezone.utc)
     itens = coletar(drive, cfg)
     planejar(itens, cfg.grade, agora)
+
+    if args.vespera:
+        return cmd_vespera(cfg, itens, agora)
 
     if args.agenda:
         texto = relatorio.markdown_agenda(linhas_agenda(itens, cfg, agora))
@@ -695,7 +746,7 @@ def main(argv: list[str] | None = None) -> int:
         except Exception as e:  # rede caiu, Drive falhou...: não derruba os outros posts
             falhas += 1
             print(f"✘ {nome}: {e}")
-            eventos.append(relatorio.Evento(nome, "geral", False, str(e)))
+            eventos.append(relatorio.Evento(nome, "geral", False, str(e), quando=agora_utc()))
 
     if not eventos and not args.dry_run:
         print("Nada para publicar.")
@@ -711,6 +762,7 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"  aviso: não comentei na issue ({motivo})")
             except Exception as e:
                 print(f"  aviso: não consegui comentar na issue ({e})")
+            avisar_publicacoes(eventos)
     return 1 if falhas else 0
 
 

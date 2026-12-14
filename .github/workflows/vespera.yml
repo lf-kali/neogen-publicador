@@ -1,0 +1,33 @@
+name: Véspera das vagas
+
+# Uma vez por dia confere as vagas da grade (GRADE_HORARIOS) de amanhã e manda
+# e-mail se alguma está sem post aprovado. Só lê o Drive: não publica nem marca nada.
+
+on:
+  schedule:
+    - cron: "7 15 * * *"      # 12h07 de Brasília (15h07 UTC)
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  vespera:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: python publicar.py --vespera
+        env:
+          GDRIVE_SA_JSON: ${{ secrets.GDRIVE_SA_JSON }}
+          DRIVE_APROVADOS_IDS: ${{ vars.DRIVE_APROVADOS_IDS }}
+          REDES_ATIVAS: ${{ vars.REDES_ATIVAS }}
+          GRADE_HORARIOS: ${{ vars.GRADE_HORARIOS }}
+          SMTP_USUARIO: ${{ secrets.SMTP_USUARIO }}
+          SMTP_SENHA: ${{ secrets.SMTP_SENHA }}
+          AVISO_EMAIL_PARA: ${{ vars.AVISO_EMAIL_PARA }}

@@ -24,3 +24,20 @@ if "googleapiclient" not in sys.modules:
             "google": google, "google.oauth2": oauth2, "google.oauth2.service_account": sa,
             "googleapiclient": gac, "googleapiclient.discovery": disc,
         })
+
+
+import pytest  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def sem_email_de_verdade(monkeypatch):
+    """Nenhum teste manda e-mail: limpa as variáveis de SMTP e bloqueia o smtplib.
+    Os testes de e-mail trocam o SMTP por um falso (tests/test_aviso_email.py)."""
+    import smtplib
+    for nome in ("SMTP_USUARIO", "SMTP_SENHA", "AVISO_EMAIL_PARA", "SMTP_HOST", "SMTP_PORTA"):
+        monkeypatch.delenv(nome, raising=False)
+
+    def bloqueado(*a, **k):
+        raise AssertionError("teste tentou abrir conexão SMTP de verdade")
+    monkeypatch.setattr(smtplib, "SMTP_SSL", bloqueado)
+    monkeypatch.setattr(smtplib, "SMTP", bloqueado)

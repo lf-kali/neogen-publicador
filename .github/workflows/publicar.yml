@@ -2,8 +2,9 @@ name: Publicar no Instagram
 
 on:
   schedule:
-    # a cada 30 min, das 8h às 20h30 de Brasília (11h–23h30 UTC)
-    - cron: "*/30 11-23 * * *"
+    # a cada 30 min, das 8h03 às 21h33 de Brasília (11h03–00h33 UTC). A hora 00 UTC
+    # cobre a vaga de sexta 21h. Minuto 3/33 foge do pico da hora cheia no GitHub.
+    - cron: "3,33 0,11-23 * * *"
   workflow_dispatch:          # botão "Run workflow" para testar na mão
 
 concurrency:
@@ -48,3 +49,7 @@ jobs:
           FB_PAGE_TOKEN: ${{ secrets.FB_PAGE_TOKEN }}
           THREADS_TOKEN: ${{ secrets.THREADS_TOKEN }}
           GITHUB_TOKEN: ${{ github.token }}
+          # e-mail a cada publicação (vazio = não envia)
+          SMTP_USUARIO: ${{ secrets.SMTP_USUARIO }}
+          SMTP_SENHA: ${{ secrets.SMTP_SENHA }}
+          AVISO_EMAIL_PARA: ${{ vars.AVISO_EMAIL_PARA }}

@@ -22,8 +22,8 @@ from zoneinfo import ZoneInfo
 TZ = ZoneInfo("America/Sao_Paulo")
 DIAS = {"seg": 0, "ter": 1, "qua": 2, "qui": 3, "sex": 4, "sab": 5, "dom": 6}
 NOMES_DIA = ["seg", "ter", "qua", "qui", "sex", "sáb", "dom"]
-# o cron roda das 8h às 20h30 de Brasília
-CICLO_INICIO, CICLO_FIM = time(8, 0), time(20, 30)
+# o cron (publicar.yml, "3,33 0,11-23 * * *" UTC) roda das 8h03 às 21h33 de Brasília
+CICLO_INICIO, CICLO_FIM = time(8, 0), time(21, 30)
 
 
 def ler_data(valor) -> datetime | None:
@@ -48,7 +48,7 @@ def ler_data(valor) -> datetime | None:
 
 
 def no_ciclo(dt: datetime) -> bool:
-    """True se o horário cai dentro da janela do cron (8h às 20h30 de Brasília)."""
+    """True se o horário cai dentro da janela do cron (8h às 21h30 de Brasília)."""
     hora = dt.astimezone(TZ).time()
     return CICLO_INICIO <= hora <= CICLO_FIM
 

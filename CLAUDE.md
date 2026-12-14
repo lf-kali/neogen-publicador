@@ -4,11 +4,12 @@ Publica no Instagram da NeoGen (e, se ligado, na Página do Facebook e no Thread
 aprovados no Google Drive. Roda via GitHub Actions (cron). Python 3.12, sem framework.
 
 ## Arquivos
-- `publicar.py`: comandos (publicar, `--dry-run`, `--agenda`, `--validar ALVO`), Drive, Supabase, orquestração.
+- `publicar.py`: comandos (publicar, `--dry-run`, `--agenda`, `--validar ALVO`, `--vespera`), Drive, Supabase, orquestração.
 - `redes.py`: adapters Instagram (login unificado), Facebook (Página) e Threads.
 - `midia.py`: conversão para JPEG, medidas (Pillow/ffprobe) e regras de validação.
 - `fila.py`: fuso (America/Sao_Paulo), leitura de datas e fila por horários fixos.
 - `relatorio.py`: resumo no job summary, agenda e aviso opcional por issue.
+- `aviso_email.py`: e-mail por SMTP (Gmail com senha de app): cada publicação e véspera de vaga vazia.
 - `verificar_token.py`: confere tokens e renova o do Threads.
 - `tools/diagnostico_meta.py`: diagnóstico local (lê o .env): escopos do token e se o token da Página sai, sem imprimir tokens.
 
@@ -35,5 +36,11 @@ aprovados no Google Drive. Roda via GitHub Actions (cron). Python 3.12, sem fram
 - `is_ai_generated` vai no Instagram (imagem, carrossel, reels) e no reel do Facebook. Foto no Facebook e
   Threads não têm o campo: ganham a linha AVISO_IA_TEXTO quando ia=true.
 - Nunca cria arquivo no Drive (service account não tem cota). Só lê e altera metadados.
+- Cron do publicar.yml: "3,33 0,11-23 * * *" UTC = 8h03 às 21h33 de Brasília; fila.CICLO_FIM (21:30) acompanha.
+  Toda vaga da grade precisa cair na janela (teste em tests/test_fila.py lê o cron do YAML).
+- Grade da NeoGen: seg 19:00, qua 12:00, sex 21:00, sab 20:00 (variable GRADE_HORARIOS).
+- E-mail: um por post a cada rodada que publicou ou falhou (rede, link, hora de Brasília ou erro).
+  `--vespera` (vespera.yml, 12h07 diário) avisa vaga de amanhã sem post. Sem SMTP_USUARIO, SMTP_SENHA
+  e AVISO_EMAIL_PARA não envia; falha de e-mail nunca derruba a publicação. Testes nunca abrem SMTP real.
 - Nunca logar tokens. Segredos só por variável de ambiente.
 - Testes com fakes (sem rede) em tests/.
