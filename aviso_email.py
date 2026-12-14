@@ -4,16 +4,19 @@ Avisos por e-mail (SMTP; pensado para o Gmail com senha de app).
 Variáveis:
   SMTP_USUARIO       conta que envia (secret), ex. o Gmail da NeoGen
   SMTP_SENHA         senha de app do Gmail (secret; nunca a senha normal)
-  AVISO_EMAIL_PARA   quem recebe (variable); vários separados por vírgula
+  AVISO_EMAIL_PARA   quem recebe (secret: o repositório é público e variable aparece no log);
+                     vários separados por vírgula
   SMTP_HOST / SMTP_PORTA  opcionais (padrão smtp.gmail.com, 465 com SSL)
 
-Sem as três primeiras, nada é enviado e o script segue (o aviso só vai para o log).
-Um e-mail que falha nunca derruba a publicação. Nunca loga a senha.
+Sem as três primeiras, nada é enviado e o script segue (o log diz só o NOME do que falta).
+Um e-mail que falha nunca derruba a publicação. Nunca loga a senha nem endereços de e-mail:
+toda mensagem de erro passa por sem_enderecos() antes de ir para o log.
 """
 
 from __future__ import annotations
 
 import os
+import re
 import smtplib
 from datetime import datetime
 from email.message import EmailMessage
@@ -26,14 +29,37 @@ def _var(nome: str, padrao: str = "") -> str:
     return os.environ.get(nome, "").strip() or padrao
 
 
+VARIAVEIS = ("SMTP_USUARIO", "SMTP_SENHA", "AVISO_EMAIL_PARA")
+_EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+
+
+def faltando() -> list[str]:
+    """Nomes (nunca valores) das variáveis de e-mail que estão vazias."""
+    return [n for n in VARIAVEIS if not _var(n)]
+
+
 def configurado() -> bool:
-    return all(_var(n) for n in ("SMTP_USUARIO", "SMTP_SENHA", "AVISO_EMAIL_PARA"))
+    return not faltando()
+
+
+def nao_configurado() -> str:
+    return f"e-mail não configurado (falta {', '.join(faltando())}): envio pulado"
+
+
+def sem_enderecos(texto: str) -> str:
+    """Tira do texto endereços de e-mail e a senha, para nada disso ir para o log."""
+    texto = str(texto)
+    for nome in VARIAVEIS:
+        for valor in _var(nome).split(","):
+            if valor.strip():
+                texto = texto.replace(valor.strip(), "<e-mail>" if nome != "SMTP_SENHA" else "***")
+    return _EMAIL.sub("<e-mail>", texto)
 
 
 def enviar(assunto: str, corpo: str) -> str | None:
     """Envia o e-mail. Devolve o motivo se não enviou (None = enviado)."""
     if not configurado():
-        return "e-mail não configurado (SMTP_USUARIO, SMTP_SENHA, AVISO_EMAIL_PARA)"
+        return nao_configurado()
     usuario, para = _var("SMTP_USUARIO"), [p.strip() for p in _var("AVISO_EMAIL_PARA").split(",") if p.strip()]
     msg = EmailMessage()
     msg["From"] = f"Publicador NeoGen <{usuario}>"
@@ -62,9 +88,9 @@ def avisar(assunto: str, corpo: str) -> None:
     except Exception as e:  # noqa: BLE001 - aviso nunca derruba o publicador
         motivo = f"falha no envio: {e}"
     if motivo:
-        print(f"  aviso: e-mail não enviado ({motivo}): {assunto}")
+        print(sem_enderecos(f"  aviso: e-mail não enviado ({motivo}): {assunto}"))
     else:
-        print(f"  e-mail enviado: {assunto}")
+        print(sem_enderecos(f"  e-mail enviado: {assunto}"))
 
 
 def _hora(dt: datetime | None) -> str:

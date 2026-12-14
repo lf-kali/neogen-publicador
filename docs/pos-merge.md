@@ -15,12 +15,12 @@ Trocar a grade refaz, na rodada seguinte, as vagas que já estavam reservadas.
 
 1. Na conta Google que vai enviar, ligue a verificação em duas etapas e gere uma senha de app em
    https://myaccount.google.com/apppasswords.
-2. Crie os secrets e a variable (o `gh secret set` pede o valor sem mostrar na tela):
+2. Crie os três secrets (o `gh secret set` pede o valor sem mostrar na tela):
 
 ```bash
 gh secret set SMTP_USUARIO --repo lf-kali/neogen-publicador     # o Gmail que envia
 gh secret set SMTP_SENHA   --repo lf-kali/neogen-publicador     # a senha de app
-gh variable set AVISO_EMAIL_PARA --repo lf-kali/neogen-publicador --body "quem-recebe@exemplo.com"
+gh secret set AVISO_EMAIL_PARA --repo lf-kali/neogen-publicador # quem recebe
 ```
 
 Para testar a véspera sem esperar o dia seguinte, rode o workflow "Véspera das vagas" pelo

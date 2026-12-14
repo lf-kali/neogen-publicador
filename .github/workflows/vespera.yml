@@ -30,4 +30,4 @@ jobs:
           GRADE_HORARIOS: ${{ vars.GRADE_HORARIOS }}
           SMTP_USUARIO: ${{ secrets.SMTP_USUARIO }}
           SMTP_SENHA: ${{ secrets.SMTP_SENHA }}
-          AVISO_EMAIL_PARA: ${{ vars.AVISO_EMAIL_PARA }}
+          AVISO_EMAIL_PARA: ${{ secrets.AVISO_EMAIL_PARA }}

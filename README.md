@@ -54,7 +54,7 @@ duas etapas ligada; a senha se cria em https://myaccount.google.com/apppasswords
 ```bash
 gh secret set SMTP_USUARIO --repo lf-kali/neogen-publicador     # o Gmail que envia
 gh secret set SMTP_SENHA   --repo lf-kali/neogen-publicador     # a senha de app (o gh pede sem mostrar)
-gh variable set AVISO_EMAIL_PARA --repo lf-kali/neogen-publicador --body "quem-recebe@exemplo.com"
+gh secret set AVISO_EMAIL_PARA --repo lf-kali/neogen-publicador    # quem recebe (secret: o repo é público)
 ```
 
 - **Publicação:** um e-mail por post a cada rodada em que ele saiu ou falhou: rede, link e hora
@@ -62,7 +62,8 @@ gh variable set AVISO_EMAIL_PARA --repo lf-kali/neogen-publicador --body "quem-r
   tentativa que falha manda e-mail.
 - **Véspera:** às 12h07, se alguma vaga da grade de amanhã não tem post aprovado.
 
-Sem essas três configurações nada é enviado e o publicador segue normalmente.
+Sem esses três secrets nada é enviado e o publicador segue normalmente: o log avisa uma vez
+por execução qual nome falta. O log nunca mostra endereços de e-mail nem a senha.
 
 ## Analytics do Instagram
 
@@ -100,12 +101,12 @@ As tabelas estão em `supabase/migrations/`. Só a service key lê e grava (RLS 
 | `SUPABASE_SERVICE_KEY` | secret | Storage temporário e tabelas do analytics |
 | `FB_PAGE_TOKEN` | secret | opcional; se existir, vence o token da Página pedido com o `META_ACCESS_TOKEN` |
 | `THREADS_TOKEN` | secret | só com Threads ligado |
-| `SMTP_USUARIO`, `SMTP_SENHA` | secret | e-mails |
+| `SMTP_USUARIO`, `SMTP_SENHA` | secret | conta e senha de app que enviam os e-mails |
 | `DRIVE_APROVADOS_IDS`, `DRIVE_PUBLICADOS_ID` | variable | pastas do Drive |
 | `SUPABASE_URL` | variable | projeto do Supabase |
 | `GRADE_HORARIOS` | variable | grade de horários |
 | `REDES_ATIVAS` | variable | ex. `instagram,facebook` |
-| `AVISO_EMAIL_PARA` | variable | quem recebe os e-mails |
+| `AVISO_EMAIL_PARA` | secret | quem recebe os e-mails (secret porque o repositório é público: variable aparece no log) |
 | `INSIGHTS_DIAS` | variable | opcional; dias de posts relidos pelo analytics (padrão 90) |
 | `FB_PAGE_ID`, `IG_USER_ID` | variable | Página do Facebook; conta do Instagram (opcional) |
 

@@ -159,3 +159,65 @@ def test_vespera_com_vaga_reservada_nao_avisa(rodar, smtp):  # noqa: F811
 def test_vespera_sem_grade(rodar, smtp, capsys):  # noqa: F811
     codigo, _, _, _ = rodar(montar([]), args=("--vespera",))
     assert codigo == 0 and smtp.enviados == [] and "GRADE_HORARIOS vazia" in capsys.readouterr().out
+
+
+# ------------------------------------------ destinatário fora do log ---
+
+def test_workflows_leem_email_so_de_secrets():
+    """Repositório público: variable aparece no log do Actions; secret vira ***."""
+    from pathlib import Path
+    import re
+    workflows = Path(__file__).resolve().parent.parent / ".github" / "workflows"
+    vistos = set()
+    for yml in workflows.glob("*.yml"):
+        texto = yml.read_text()
+        assert "vars.AVISO_EMAIL_PARA" not in texto, yml.name
+        for nome, origem in re.findall(r"^\s*(AVISO_EMAIL_PARA|SMTP_USUARIO|SMTP_SENHA):\s*\$\{\{\s*(\w+)\.", texto, re.M):
+            assert origem == "secrets", f"{yml.name}: {nome} vem de {origem}"
+            vistos.add((yml.name, nome))
+    for wf in ("publicar.yml", "vespera.yml"):
+        assert (wf, "AVISO_EMAIL_PARA") in vistos
+
+
+def test_sucesso_nao_mostra_destinatario(smtp, capsys):
+    a.avisar("✔ Publicado: post", "corpo")
+    out = capsys.readouterr().out
+    assert "e-mail enviado" in out and "dono@exemplo.com" not in out and "publicador@gmail.com" not in out
+
+
+@pytest.mark.parametrize("erro", [
+    lambda: smtplib.SMTPRecipientsRefused({"dono@exemplo.com": (550, b"5.1.1 dono@exemplo.com does not exist")}),
+    lambda: smtplib.SMTPSenderRefused(553, b"sender rejected", "publicador@gmail.com"),
+    lambda: smtplib.SMTPDataError(550, b"Message rejected for <dono@exemplo.com>"),
+])
+def test_erro_de_envio_nao_mostra_enderecos_nem_senha(smtp, monkeypatch, capsys, erro):
+    def falha(self, msg):
+        raise erro()
+    monkeypatch.setattr(SMTPFalso, "send_message", falha)
+    a.avisar("✘ Falhou: post", "corpo")
+    out = capsys.readouterr().out
+    assert "e-mail não enviado" in out and "<e-mail>" in out
+    assert "@" not in out and "senha-de-app-secreta" not in out
+
+
+def test_endereco_qualquer_em_mensagem_e_mascarado():
+    assert a.sem_enderecos("falhou para fulano.tal+x@dominio.com.br agora") == "falhou para <e-mail> agora"
+
+
+def test_sem_secret_publica_e_avisa_uma_vez_so_com_o_nome(rodar, monkeypatch, capsys):  # noqa: F811
+    monkeypatch.setenv("SMTP_USUARIO", "publicador@gmail.com")
+    monkeypatch.setenv("SMTP_SENHA", "senha-de-app-secreta")   # AVISO_EMAIL_PARA ausente
+    pastas = [{"id": "A", "name": "a"}, {"id": "B", "name": "b"}]
+    codigo, _, _, cli = rodar(montar(pastas, post_json=POST, imagens={"01.png": png()}))
+    out = capsys.readouterr().out
+    assert codigo == 0 and len(cli["instagram"].chamadas) == 2
+    assert out.count("e-mail não configurado (falta AVISO_EMAIL_PARA): envio pulado") == 1
+    assert "@" not in out
+
+
+def test_vespera_sem_secret_nao_falha(rodar, capsys):  # noqa: F811
+    grade = fila.ler_grade("seg/ter/qua/qui/sex/sab/dom 07:00")
+    codigo, _, _, _ = rodar(montar([]), grade=grade, args=("--vespera",))
+    out = capsys.readouterr().out
+    assert codigo == 0 and "## Véspera" in out
+    assert "falta SMTP_USUARIO, SMTP_SENHA, AVISO_EMAIL_PARA" in out and "e-mail enviado" not in out
