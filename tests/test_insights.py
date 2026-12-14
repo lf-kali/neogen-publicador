@@ -162,3 +162,11 @@ def test_migracao_tem_as_colunas_que_o_coletor_grava():
     post, leitura = ins.linhas(MEDIAS[0], {}, AGORA)
     for coluna in list(post) + list(leitura):
         assert f"  {coluna} " in sql, coluna
+
+
+def test_migracoes_dao_acesso_ao_service_role():
+    """Sem o grant, o upsert volta 403 (42501 permission denied) mesmo com a service key."""
+    from pathlib import Path
+    sql = " ".join(p.read_text() for p in (Path(__file__).resolve().parent.parent / "supabase/migrations").glob("*.sql"))
+    for tabela in ("ig_posts", "ig_insights"):
+        assert f"grant select, insert, update on public.{tabela} to service_role" in sql
