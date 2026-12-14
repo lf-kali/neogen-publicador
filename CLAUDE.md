@@ -47,6 +47,7 @@ aprovados no Google Drive. Roda via GitHub Actions (cron). Python 3.12, sem fram
   shares (/insights) + like_count, comments_count. Supabase "NeoGen Auto Post": `ig_posts` (tipo reels|carrossel|
   foto|video, dia/hora de Brasília), `ig_insights` (PK media_id + semana = segunda da coleta; não duplica a semana),
   view `ig_desempenho` (última leitura). RLS sem política: só a service key. Migração em supabase/migrations/.
+  Tabela nova no Supabase precisa de GRANT explícito para service_role (sem ele: 403, código 42501).
   Métrica recusada pela Meta vira null. Só coleta: nunca muda a grade sozinho.
 - Nunca logar tokens. Segredos só por variável de ambiente.
 - Testes com fakes (sem rede) em tests/.
