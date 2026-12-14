@@ -5,6 +5,7 @@ Lê o .env da raiz do repositório (as variáveis de ambiente têm prioridade) e
   - de qual variável veio o token (META_ACCESS_TOKEN ou IG_TOKEN, a reserva);
   - tipo, validade e escopos do token via /debug_token, e para quais IDs cada escopo vale;
   - as contas do Instagram atribuídas;
+  - se os insights funcionam (instagram_manage_insights) no post mais recente;
   - se o token da Página (FB_PAGE_ID) foi obtido, por qual rota, e o nome da Página.
 
 Usa a mesma GRAPH_VERSION e a mesma função do publicador (redes.token_da_pagina).
@@ -33,7 +34,7 @@ def carregar_env(arquivo: Path) -> None:
             continue
         nome, valor = linha.split("=", 1)
         valor = valor.strip().strip('"').strip("'")
-        if valor and not os.environ.get(nome.strip()):
+        if valor and nome.strip() not in os.environ:   # variável já definida (mesmo vazia) vence o .env
             os.environ[nome.strip()] = valor
 
 
@@ -64,7 +65,7 @@ def get(caminho: str, params: dict) -> dict:
     return corpo
 
 
-def debug(token: str, rotulo: str) -> None:
+def debug(token: str, rotulo: str) -> list[str]:
     app_id, app_secret = os.environ.get("META_APP_ID", ""), os.environ.get("META_APP_SECRET", "")
     if app_secret:
         SEGREDOS.append(app_secret)
@@ -73,7 +74,7 @@ def debug(token: str, rotulo: str) -> None:
         d = get("debug_token", {"input_token": token, "access_token": chave}).get("data", {})
     except RuntimeError as e:
         print(f"  {rotulo}: /debug_token falhou: {limpo(e)}")
-        return
+        return []
     expira = int(d.get("expires_at") or 0)
     quando = "não vence" if not expira else datetime.fromtimestamp(expira, timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     print(f"  {rotulo}: tipo={d.get('type')} válido={d.get('is_valid')} app={d.get('application')} validade={quando}")
@@ -81,6 +82,36 @@ def debug(token: str, rotulo: str) -> None:
     for g in d.get("granular_scopes", []):
         alvos = g.get("target_ids")
         print(f"    {g.get('scope')}: {', '.join(alvos) if alvos else 'todos os ativos concedidos'}")
+    return list(d.get("scopes", []))
+
+
+METRICAS_TESTE = ("reach", "views", "saved", "shares")
+
+
+def checar_insights(token: str, ig_id: str) -> bool:
+    """Lê as métricas do post mais recente, uma a uma. True se reach saiu."""
+    try:
+        posts = get(f"{ig_id}/media", {"fields": "id,media_type,media_product_type,timestamp,like_count,comments_count",
+                                       "limit": 1, "access_token": token}).get("data", [])
+    except RuntimeError as e:
+        print(f"Insights: não consegui listar os posts: {limpo(e)}")
+        return False
+    if not posts:
+        print("Insights: a conta não tem posts para testar.")
+        return False
+    p = posts[0]
+    print(f"Insights: post mais recente {p.get('id')} ({p.get('media_product_type')}/{p.get('media_type')}, "
+          f"{p.get('timestamp')}): curtidas={p.get('like_count')} comentários={p.get('comments_count')}")
+    ok = False
+    for m in METRICAS_TESTE:
+        try:
+            dados = get(f"{p['id']}/insights", {"metric": m, "access_token": token}).get("data", [])
+            valor = (dados[0].get("values") or [{}])[0].get("value") if dados else None
+            print(f"  {m}: {valor}")
+            ok = ok or (m == "reach" and valor is not None)
+        except RuntimeError as e:
+            print(f"  {m}: recusada: {limpo(e)}")
+    return ok
 
 
 def main() -> int:
@@ -92,7 +123,10 @@ def main() -> int:
     token = os.environ[origem].strip()
     SEGREDOS.append(token)
     print(f"Token lido de: {origem}")
-    debug(token, "token")
+    escopos = debug(token, "token")
+    if escopos:
+        tem = "instagram_manage_insights" in escopos
+        print(f"instagram_manage_insights no token: {'sim' if tem else 'NÃO'}")
 
     page_id = os.environ.get("FB_PAGE_ID", "").strip()
     codigo = 0
@@ -100,6 +134,12 @@ def main() -> int:
     try:
         contas = get("me/assigned_instagram_accounts", {"fields": "id,username", "access_token": token}).get("data", [])
         print(f"Instagram: {', '.join('@' + str(c.get('username')) for c in contas) or 'nenhuma conta atribuída'}")
+        ig_id = os.environ.get("IG_USER_ID", "").strip() or (contas[0]["id"] if len(contas) == 1 else "")
+        if ig_id:
+            if not checar_insights(token, ig_id):
+                codigo = 1
+        else:
+            print("Insights: defina IG_USER_ID (o token tem mais de uma conta) para testar.")
     except RuntimeError as e:
         print(f"Instagram: falhou: {limpo(e)}")
         codigo = 1
