@@ -13,9 +13,10 @@ pedido com META_ACCESS_TOKEN) ainda abre a Página.
 
 Threads (se THREADS_TOKEN existir): o token vale 60 dias e só se renova pela API
 (precisa ter mais de 24 h). O script renova e grava o novo token no arquivo
-NOVO_THREADS_TOKEN_ARQUIVO; o workflow salva no secret com o PAT GH_PAT_SECRETS.
+NOVO_THREADS_TOKEN_ARQUIVO (GitHub: o workflow salva no secret com o PAT GH_PAT_SECRETS)
+ou direto no Secret Manager, se THREADS_TOKEN_SECRET existir (Cloud Run).
 
-Quando algo falha, o GitHub te manda o e-mail de falha do workflow: é o aviso.
+Quando algo falha, o rodar.py manda e-mail (no GitHub, o próprio Actions manda).
 
 Uso:
   python verificar_token.py
@@ -113,6 +114,25 @@ def renovar_threads(token: str) -> tuple[str, int]:
     return corpo["access_token"], int(corpo.get("expires_in", 0)) // 86400
 
 
+def salvar_no_secret_manager(segredo: str, token: str) -> None:
+    """Grava o token como versão nova de projects/P/secrets/S e destrói a antepenúltima."""
+    import base64
+
+    import google.auth
+    from google.auth.transport.requests import AuthorizedSession
+
+    credenciais, _ = google.auth.default(scopes=["https://www.googleapis.com/auth/cloud-platform"])
+    sessao = AuthorizedSession(credenciais)
+    api = "https://secretmanager.googleapis.com/v1"
+    r = sessao.post(f"{api}/{segredo}:addVersion", timeout=30,
+                    json={"payload": {"data": base64.b64encode(token.encode()).decode()}})
+    if r.status_code >= 400:
+        raise RuntimeError(f"o Secret Manager recusou o token novo (HTTP {r.status_code})")
+    versao = int(r.json()["name"].rsplit("/", 1)[1])
+    if versao > 2:   # versão guardada é cobrada; fica só a atual e a anterior
+        sessao.post(f"{api}/{segredo}/versions/{versao - 2}:destroy", json={}, timeout=30)
+
+
 def main(agora: datetime | None = None) -> int:
     token = os.environ.get("META_ACCESS_TOKEN", "").strip()
     if token:
@@ -160,7 +180,11 @@ def main(agora: datetime | None = None) -> int:
         try:
             novo, dias = renovar_threads(threads)
             arquivo = os.environ.get("NOVO_THREADS_TOKEN_ARQUIVO", "").strip()
-            if arquivo:
+            segredo = os.environ.get("THREADS_TOKEN_SECRET", "").strip()
+            if segredo:
+                salvar_no_secret_manager(segredo, novo)
+                print(f"Token do Threads renovado e salvo no Secret Manager: vale mais {dias} dia(s).")
+            elif arquivo:
                 fd = os.open(arquivo, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
                 with os.fdopen(fd, "w") as f:
                     f.write(novo)

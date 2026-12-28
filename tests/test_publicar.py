@@ -35,6 +35,9 @@ class FakeDrive:
     def listar(self, pasta_id, so_pastas=False):
         return self.arvore.get(pasta_id, [])   # mesma referência: as marcas ficam na pasta
 
+    def pasta(self, pasta_id):
+        return next(x for filhos in self.arvore.values() for x in filhos if x["id"] == pasta_id)
+
     def baixar(self, arquivo_id):
         return self.conteudo[arquivo_id]
 

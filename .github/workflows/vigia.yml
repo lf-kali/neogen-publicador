@@ -1,0 +1,33 @@
+name: Vigia dos posts
+
+# Vigia o Google Cloud de fora: se um post passou da hora sem sair, manda e-mail.
+# Só lê o Drive, nunca publica. O cron do GitHub atrasa horas; para vigiar, serve.
+
+on:
+  schedule:
+    - cron: "17 0,14,19 * * *"   # 21h17, 11h17 e 16h17 de Brasília
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  vigia:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: python publicar.py --vigia
+        env:
+          GDRIVE_SA_JSON: ${{ secrets.GDRIVE_SA_JSON }}
+          DRIVE_APROVADOS_IDS: ${{ vars.DRIVE_APROVADOS_IDS }}
+          REDES_ATIVAS: ${{ vars.REDES_ATIVAS }}
+          GRADE_HORARIOS: ${{ vars.GRADE_HORARIOS }}
+          SMTP_USUARIO: ${{ secrets.SMTP_USUARIO }}
+          SMTP_SENHA: ${{ secrets.SMTP_SENHA }}
+          AVISO_EMAIL_PARA: ${{ secrets.AVISO_EMAIL_PARA }}

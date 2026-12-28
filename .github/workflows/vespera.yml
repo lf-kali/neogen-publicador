@@ -4,8 +4,7 @@ name: Véspera das vagas
 # e-mail se alguma está sem post aprovado. Só lê o Drive: não publica nem marca nada.
 
 on:
-  schedule:
-    - cron: "7 15 * * *"      # 12h07 de Brasília (15h07 UTC)
+  # Reserva manual: o agendamento é do Cloud Scheduler (deploy/gcp.py).
   workflow_dispatch:
 
 permissions:

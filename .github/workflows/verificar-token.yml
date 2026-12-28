@@ -6,8 +6,7 @@ name: Verificar token do Instagram
 # no secret com o PAT GH_PAT_SECRETS. Se falhar, o GitHub te manda e-mail.
 
 on:
-  schedule:
-    - cron: "17 12 * * 1"   # segundas, 9h17 de Brasília
+  # Reserva manual: o agendamento é do Cloud Scheduler (deploy/gcp.py).
   workflow_dispatch:
 
 permissions:

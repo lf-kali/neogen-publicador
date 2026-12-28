@@ -1,0 +1,5 @@
+# Só o necessário entra na imagem: .env, chaves e .git ficam de fora.
+*
+!Dockerfile
+!requirements.txt
+!*.py
