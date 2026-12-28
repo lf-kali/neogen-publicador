@@ -1,11 +1,9 @@
 name: Publicar no Instagram
 
 on:
-  schedule:
-    # a cada 30 min, das 8h03 às 21h33 de Brasília (11h03–00h33 UTC). A hora 00 UTC
-    # cobre a vaga de sexta 21h. Minuto 3/33 foge do pico da hora cheia no GitHub.
-    - cron: "3,33 0,11-23 * * *"
-  workflow_dispatch:          # botão "Run workflow" para testar na mão
+  # Reserva manual. Quem agenda é o Cloud Scheduler (deploy/gcp.py): não recolocar schedule
+  # aqui, duas agendas ligadas podem publicar o mesmo post duas vezes.
+  workflow_dispatch:
 
 concurrency:
   group: publicar-instagram   # nunca dois runs ao mesmo tempo

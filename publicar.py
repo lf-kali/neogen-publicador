@@ -1,7 +1,7 @@
 """
 Publicador NeoGen: Drive "2 - Aprovados" -> Instagram (e, se ligado, Facebook e Threads).
 
-Roda no GitHub Actions (cron). Para cada subpasta aprovada com post.json:
+Roda no Cloud Run (disparado pelo Cloud Scheduler). Para cada subpasta aprovada com post.json:
   1. decide quando sai: publicar_em do post.json, vaga da fila (GRADE_HORARIOS) ou próximo ciclo
   2. baixa as mídias do Drive e valida (proporção, duração, legenda, hashtags...)
   3. sobe no Supabase Storage (URL pública temporária); imagens viram JPEG
@@ -15,6 +15,7 @@ Uso:
   python publicar.py --agenda        # lista o que está aprovado e quando sai
   python publicar.py --validar ALVO  # valida uma pasta local ou o ID de uma pasta do Drive
   python publicar.py --vespera       # e-mail se alguma vaga da grade de amanhã está sem post
+  python publicar.py --vigia         # e-mail se algum post passou da hora sem sair (roda no GitHub)
 """
 
 from __future__ import annotations
@@ -134,7 +135,7 @@ class Config:
 
 # ----------------------------------------------------------------- drive ---
 
-CAMPOS_ARQUIVO = ("id, name, mimeType, appProperties, parents, size, "
+CAMPOS_ARQUIVO = ("id, name, mimeType, appProperties, parents, size, modifiedTime, "
                   "imageMediaMetadata(width,height), videoMediaMetadata(width,height,durationMillis)")
 
 
@@ -574,6 +575,11 @@ def publicar_item(item: Item, drive, storage, clientes, cfg: Config, agora: date
             return 1
         for rede in pendentes:
             pref = PREFIXO[rede]
+            # outra rodada (Cloud Run e botão do GitHub, por exemplo) pode ter começado este post
+            # depois que a lista foi lida: relê a marca no Drive antes de travar
+            if not rede_pendente(drive.pasta(item.pasta["id"]), rede, cfg.max_tentativas):
+                print(f"- {nome}: {rede} já está com outra rodada, pulando")
+                continue
             # trava: marca antes de publicar para um 2o run não duplicar o post
             marcar(drive, item.pasta, {f"{pref}_status": "publicando", "pub_redes": ",".join(item.redes)})
             try:
@@ -648,6 +654,47 @@ def cmd_vespera(cfg: Config, itens: list[Item], agora: datetime) -> int:
     return 0
 
 
+ATRASO_TOLERADO = timedelta(minutes=45)      # um ciclo de 30 min + o tempo de um vídeo
+SEM_RESERVA_TOLERADO = timedelta(hours=12)   # maior que a pausa da noite (21h30 às 8h)
+
+
+def atrasados(itens: list[Item], cfg: Config, agora: datetime) -> list[str]:
+    """Posts que já deviam ter saído, ou que nenhuma rodada pôs na fila. Rode depois de planejar()."""
+    linhas = []
+    for it in itens:
+        if it.post.erro_leitura or it.invalido:
+            continue   # o publicador já avisou por e-mail
+        if it.reservar:
+            # sem reserva, planejar() sempre dá uma vaga futura: o atraso só aparece pela idade
+            mudou = fila.ler_data(it.arquivos.get("post.json", {}).get("modifiedTime"))
+            if mudou and agora - mudou > SEM_RESERVA_TOLERADO:
+                linhas.append(f"{it.pasta['name']}: aprovado e sem vaga reservada há mais de 12 h")
+            continue
+        if it.quando is None or agora - it.quando <= ATRASO_TOLERADO:
+            continue
+        faltam = [r for r in it.redes if status(it.pasta, r) == "publicando"
+                  or rede_pendente(it.pasta, r, cfg.max_tentativas)]
+        if faltam:
+            linhas.append(f"{it.pasta['name']}: devia ter saído {fila.formatar(it.quando)}, falta "
+                          + ", ".join(relatorio.ROTULO_REDE[r] for r in faltam))
+    return linhas
+
+
+def cmd_vigia(cfg: Config, itens: list[Item], agora: datetime) -> int:
+    linhas = atrasados(itens, cfg, agora)
+    if not linhas:
+        texto = "## Vigia\n\nNenhum post atrasado.\n"
+    else:
+        corpo = ("Estes posts passaram da hora:\n\n" + "\n".join(f"- {l}" for l in linhas)
+                 + "\n\nConfira o Google Cloud: python3 deploy/gcp.py estado\n"
+                 "Para publicar já: python3 deploy/gcp.py testar publicar\n")
+        texto = "## Vigia\n\n" + corpo
+        aviso_email.avisar(f"⚠ Post atrasado: {len(linhas)}", corpo)
+    print(texto)
+    relatorio.escrever_summary(texto)
+    return 0
+
+
 # ------------------------------------------------------------- comandos ---
 
 def cmd_validar(alvo: str) -> int:
@@ -694,12 +741,13 @@ def main(argv: list[str] | None = None) -> int:
     grupo.add_argument("--agenda", action="store_true")
     grupo.add_argument("--validar", metavar="ALVO")
     grupo.add_argument("--vespera", action="store_true")
+    grupo.add_argument("--vigia", action="store_true")
     args = parser.parse_args(argv if argv is not None else sys.argv[1:])
 
     if args.validar:
         return cmd_validar(args.validar)
 
-    publicar_de_verdade = not (args.dry_run or args.agenda or args.vespera)
+    publicar_de_verdade = not (args.dry_run or args.agenda or args.vespera or args.vigia)
     cfg = Config.do_ambiente(publicar=publicar_de_verdade)
     drive = Drive(cfg.sa_info)
     agora = datetime.now(timezone.utc)
@@ -708,6 +756,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.vespera:
         return cmd_vespera(cfg, itens, agora)
+    if args.vigia:
+        return cmd_vigia(cfg, itens, agora)
 
     if args.agenda:
         texto = relatorio.markdown_agenda(linhas_agenda(itens, cfg, agora))

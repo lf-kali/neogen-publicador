@@ -1,13 +1,14 @@
 # neogen-publicador
 
 Publica no Instagram da NeoGen (e, se ligado, na Página do Facebook e no Threads) os posts
-aprovados no Google Drive. Roda no GitHub Actions. Python 3.12, sem framework.
+aprovados no Google Drive. Roda no Google Cloud (Cloud Run Jobs, disparado pelo Cloud Scheduler).
+Python 3.12, sem framework. Deploy e virada: [docs/google-cloud.md](docs/google-cloud.md).
 
 ## Como funciona
 
 1. Cada post é uma pasta em **2 - Aprovados** com as mídias e um `post.json`
    (`imagens` ou `midias`, `legenda` e opcionais; o contrato está no `CLAUDE.md`).
-2. O workflow **Publicar** roda a cada 30 min, das 8h03 às 21h33 de Brasília, e decide quando
+2. O job **publicar** roda a cada 30 min, das 8h às 21h30 de Brasília, e decide quando
    cada post sai: `publicar_em` do `post.json`, a próxima vaga livre da grade ou o próximo ciclo.
 3. Na hora, valida as mídias, sobe numa pasta temporária do Supabase Storage, publica em cada
    rede, marca a pasta com "✅ " e move para Publicados.
@@ -27,24 +28,31 @@ A grade da NeoGen (hora de Brasília):
 Para gravar ou trocar:
 
 ```bash
+# 1. troque GRADE_HORARIOS no .env e atualize os jobs
+python3 deploy/gcp.py subir
+# 2. a mesma grade no GitHub, para o vigia
 gh variable set GRADE_HORARIOS --repo lf-kali/neogen-publicador \
   --body "seg 19:00, qua 12:00, sex 21:00, sab 20:00"
 ```
 
-Trocar a grade refaz as vagas já reservadas na rodada seguinte. O cron
-(`3,33 0,11-23 * * *` UTC) cobre de 8h03 a 21h33 de Brasília; vaga fora dessa janela só sai
-no ciclo seguinte. O GitHub pode atrasar o agendamento alguns minutos.
+Trocar a grade refaz as vagas já reservadas na rodada seguinte. O agendamento
+(`0,30 8-21 * * *`, hora de Brasília) cobre de 8h a 21h30; vaga fora dessa janela só sai
+no ciclo seguinte.
 
-## Workflows
+## O que roda onde
 
-| Workflow | Quando | O que faz |
+| O quê | Onde e quando | O que faz |
 |---|---|---|
-| Publicar no Instagram (`publicar.yml`) | a cada 30 min, 8h03–21h33 | publica o que está na hora e manda e-mail |
-| Véspera das vagas (`vespera.yml`) | todo dia 12h07 | e-mail se alguma vaga de amanhã está sem post |
-| Agenda de posts (`agenda.yml`) | manual | lista o que está aprovado e quando sai |
-| Validar post (`validar.yml`) | manual | valida uma pasta sem publicar |
-| Verificar token (`verificar-token.yml`) | segundas 9h17 | confere os tokens e renova o do Threads |
-| Coletar analytics (`insights.yml`) | segundas 10h23 | grava as métricas dos posts no Supabase |
+| publicar | Google Cloud, a cada 30 min, 8h–21h30 | publica o que está na hora e manda e-mail |
+| véspera | Google Cloud, todo dia 12h07 | e-mail se alguma vaga de amanhã está sem post |
+| token | Google Cloud, segundas 9h17 | confere os tokens e renova o do Threads |
+| insights | Google Cloud, segundas 10h23 | grava as métricas dos posts no Supabase |
+| Vigia dos posts (`vigia.yml`) | GitHub, 3 vezes por dia | e-mail se um post passou da hora sem sair |
+| Agenda de posts (`agenda.yml`) | GitHub, manual | lista o que está aprovado e quando sai |
+| Validar post (`validar.yml`) | GitHub, manual | valida uma pasta sem publicar |
+
+Os workflows `publicar.yml`, `vespera.yml`, `verificar-token.yml` e `insights.yml` continuam no
+GitHub só com o botão "Run workflow", como reserva.
 
 ## E-mails
 

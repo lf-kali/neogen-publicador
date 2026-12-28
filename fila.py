@@ -22,7 +22,7 @@ from zoneinfo import ZoneInfo
 TZ = ZoneInfo("America/Sao_Paulo")
 DIAS = {"seg": 0, "ter": 1, "qua": 2, "qui": 3, "sex": 4, "sab": 5, "dom": 6}
 NOMES_DIA = ["seg", "ter", "qua", "qui", "sex", "sáb", "dom"]
-# o cron (publicar.yml, "3,33 0,11-23 * * *" UTC) roda das 8h03 às 21h33 de Brasília
+# o Cloud Scheduler (deploy/gcp.py, "0,30 8-21 * * *") roda das 8h às 21h30 de Brasília
 CICLO_INICIO, CICLO_FIM = time(8, 0), time(21, 30)
 
 

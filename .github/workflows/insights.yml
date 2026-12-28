@@ -5,8 +5,7 @@ name: Coletar analytics do Instagram
 # Supabase (tabelas ig_posts e ig_insights; view ig_desempenho). Só coleta: não muda a grade.
 
 on:
-  schedule:
-    - cron: "23 13 * * 1"     # segundas, 10h23 de Brasília (depois do Verificar token)
+  # Reserva manual: o agendamento é do Cloud Scheduler (deploy/gcp.py).
   workflow_dispatch:
 
 permissions:
